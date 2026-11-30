@@ -29,15 +29,20 @@
 , env ? { }
   # prefix 설정 기본값 (prefix 마다 덮어쓸 수 있다)
 , defaults ? { }
+  # 패치된 Wine / 모듈 빌드(overrideAttrs)에 추가로 넘길 속성 또는 함수 (o: { ... })
+  # 예: Rust staticlib 경로(WINEMIKU_RUST_LIBDIR) 등
+, moduleAttrs ? (_: { })
 }@args:
 let
   dxvkPkg = args.dxvk or null;
+  extraModuleAttrs = o:
+    if lib.isFunction moduleAttrs then moduleAttrs o else moduleAttrs;
   wine-full =
     if patches == [ ] then base
-    else base.overrideAttrs (o: {
+    else base.overrideAttrs (o: ({
       pname = "wine-${name}";
       patches = (o.patches or [ ]) ++ patches;
-    });
+    } // extraModuleAttrs o));
 
   # 패치가 건드리는 모듈: "diff --git a/<경로>" 에서 dlls/<이름>, programs/<이름>, server
   patchedModules = lib.unique (lib.concatMap
