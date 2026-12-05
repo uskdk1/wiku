@@ -20,6 +20,7 @@ wiku kakao --kill                # 이 prefix 의 Wine 프로세스 전부 종�
 wiku kakao --menus               # 앱 메뉴 다시 만들기 (보통은 실행이 끝날 때 알아서)
 wiku --kill-all                  # 설정된 Wine 들로 뜬 모든 prefix 종료
 WIKU_LANG=ja_JP.UTF-8 wiku ...   # 이번만 로캘 바꾸기
+WIKU_LOG=1 wiku ...              # Wine 로그를 파일로 (아래 표). 변형·prefix env 에 넣으면 늘 켜진다
 
 wiku list                        # prefix 목록 (* 기본, home/user, ! 설정에 없는 데이터)
 wiku wines                       # 변형 목록 (버전, 기본값, 쓰는 prefix)
@@ -34,8 +35,9 @@ wiku rm game [-y]                # prefix 데이터·메뉴 항목 삭제 (add �
 | `$XDG_DATA_HOME/applications/wiku/<이름>/` | 이 prefix의 앱 메뉴 (`카카오톡 (kakao)`) |
 | `$XDG_CACHE_HOME/wiku/templates/<key>` | 깨끗한 prefix 템플릿. Wine+설정이 같은 prefix끼리 공유, 안 쓰는 것은 자동 삭제 |
 | `$XDG_CONFIG_HOME/wiku/prefixes.json` | `wiku add/set`으로 만든 prefix |
+| `$XDG_STATE_HOME/wiku/logs/<이름>/` | `WIKU_LOG=1`일 때 실행마다 남기는 Wine 로그 (`<시각>-<pid>.log`, 최근 `WIKU_LOG_KEEP`=10개). Wine 메시지에 시각을 붙이고(`WINEDEBUG=+timestamp`), `DXVK_LOG_LEVEL`을 정하지 않았으면 `warn`. 위치는 `WIKU_LOG_DIR`로 바꿀 수 있다 |
 
-(XDG 변수가 없으면 `~/.local/share`, `~/.cache`, `~/.config`)
+(XDG 변수가 없으면 `~/.local/share`, `~/.cache`, `~/.config`, `~/.local/state`)
 
 ### prefix 설정
 

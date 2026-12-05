@@ -11,6 +11,7 @@
 #   wiku kakao --env                 prefix 만 맞추고 실행 환경 출력: eval "$(wiku kakao --env)" && "$WIKU_WINE" app.exe
 #   wiku --kill-all                  설정된 Wine 들로 뜬 모든 prefix 의 프로세스 종료
 #   WIKU_LANG=ja_JP.UTF-8 wiku ...   이번만 로캘 바꾸기
+#   WIKU_LOG=1 wiku ...              Wine 로그를 $XDG_STATE_HOME/wiku/logs/<prefix>/ 에 남기기 (변형 env 로 늘 켤 수 있다)
 #
 # 관리
 #   wiku list                        prefix 목록 (* = 기본, home = home.nix, user = wiku add)
@@ -680,6 +681,23 @@ if [ "$1" = --env ]; then
     [ "$WAYLAND" = true ] && echo 'unset DISPLAY'
     [ -n "$ENV_SH" ] && printf '%s\n' "$ENV_SH"
     exit 0
+fi
+# 로그: WIKU_LOG=1 (변형/prefix env 나 실행할 때) 이면 Wine 의 stderr 를 실행마다 파일로 남긴다.
+#   ${WIKU_LOG_DIR:-$XDG_STATE_HOME/wiku/logs}/<prefix>/<시각>-<pid>.log, 최근 WIKU_LOG_KEEP(기본 10)개만 둔다.
+#   멈춤·크래시가 어디서 날지 모를 때 뒤늦게 볼 수 있게: Wine 메시지에 시각(+timestamp)을 붙이고,
+#   DXVK 는 스왑체인 재생성 같은 info 로 로그가 불어나므로 따로 정하지 않았으면 warn 부터만.
+#   터미널에서 실행했으면 화면에도 그대로 보낸다. 이미 떠 있던 wineserver·explorer 등은 처음 띄운 실행의 파일에 계속 쓴다.
+if [ "${WIKU_LOG:-0}" = 1 ]; then
+    logdir="${WIKU_LOG_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/wiku/logs}/$NAME"
+    if mkdir -p "$logdir" 2>/dev/null; then
+        ls -1t "$logdir"/*.log 2>/dev/null | tail -n +"${WIKU_LOG_KEEP:-10}" | xargs -r -d '\n' rm -f --
+        logfile="$logdir/$(date +%Y%m%d-%H%M%S)-$$.log"
+        case ",${WINEDEBUG:-}," in *,+timestamp,*) ;; *) export WINEDEBUG="+timestamp${WINEDEBUG:+,$WINEDEBUG}" ;; esac
+        export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-warn}"
+        { printf '# wiku %s:' "$NAME"; printf ' %q' "$@"; printf '\n# %s  wine=%s  prefix=%s\n# WINEDEBUG=%s DXVK_LOG_LEVEL=%s\n' \
+            "$(date '+%F %T')" "$WINE" "$PREFIX" "$WINEDEBUG" "$DXVK_LOG_LEVEL"; } > "$logfile"
+        if [ -t 2 ]; then exec 2> >(tee -a "$logfile" >&2); else exec 2>>"$logfile"; fi
+    fi
 fi
 # 상대 유닉스 경로는 절대 경로로: .exe 가 아닌 파일(.lnk 등)은 Wine 이 start.exe /exec 로 넘기는데,
 # /exec 는 경로를 Windows 경로로 그대로 써서 'dir/앱.lnk' 같은 상대 경로는 못 연다 (절대 경로는 Z: 로 열린다)
