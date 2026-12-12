@@ -4,6 +4,7 @@
 #   prefixes.<이름> = {           # 선언한 prefix (home.nix). wiku add 로 만든 것은 ~/.config/wiku 에
 #     wine     = "<wines 의 이름>";
 #     locale / wayland / dxvk / fileAssoc = 변형 defaults 덮어쓰기 (null 이면 기본값);
+#     features = { <기능> = true/false/null; } (변형이 정의한 기능, null·없음이면 그 기능의 기본값);
 #     env      = 추가 환경 변수;
 #     path     = prefix 경로 (기본: ~/.local/share/wiku/<이름>);
 #     override = (개발용) 쓰기 가능한 runtime 에 반영할 빌드 결과 디렉터리;
@@ -34,6 +35,7 @@ let
       runtime = "${v.runtime}";
       defaults = v.defaults;
       env = v.env;
+      features = v.features or { };
       # "<wayland>-<dxvk>" -> share
       shares = lib.listToAttrs (lib.concatMap
         (w: map (d: lib.nameValuePair (key w d) "${v.share { wayland = w; dxvk = d; }}") bools)
@@ -48,6 +50,7 @@ let
       wayland = p.wayland or null;
       dxvk = p.dxvk or null;
       fileAssoc = p.fileAssoc or null;
+      features = p.features or { };
       env = p.env or { };
       path = p.path or null;
       override = p.override or null;

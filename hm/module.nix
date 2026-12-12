@@ -47,6 +47,15 @@ let
           (~/.local/share/applications/wiku/<이름>/). null 이면 변형의 기본값 (wiku 기본: 끔)
         '';
       };
+      features = mkOption {
+        type = types.attrsOf (types.nullOr types.bool);
+        default = { };
+        example = { webview = true; };
+        description = ''
+          변형이 정의한 기능 켜고 끄기 (`wiku wines` 로 목록). 없거나 null 이면 그 기능의 기본값.
+          끌 때는 이 prefix 에서 켠 적이 있을 때만 되돌린다
+        '';
+      };
       env = mkOption {
         type = types.attrsOf types.str;
         default = { };
@@ -109,6 +118,14 @@ in
           message = "programs.wiku.wines.${n} 는 wiku.lib.mkWine 으로 만든 패키지가 아님";
         })
         cfg.wines
+      ++ lib.concatLists (lib.mapAttrsToList
+        (n: p: map
+          (f: {
+            assertion = (cfg.wines.${p.wine}.wiku.features or { }) ? ${f};
+            message = "programs.wiku.prefixes.${n}.features.${f}: wine '${p.wine}' 에 그런 기능이 없음";
+          })
+          (lib.attrNames p.features))
+        (lib.filterAttrs (_: p: cfg.wines ? ${p.wine}) cfg.prefixes))
       ++ [{
         assertion = cfg.defaultPrefix == null || cfg.prefixes ? ${cfg.defaultPrefix};
         message = "programs.wiku.defaultPrefix = \"${toString cfg.defaultPrefix}\" 가 prefixes 에 없음";

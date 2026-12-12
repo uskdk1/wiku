@@ -48,6 +48,7 @@ wiku rm game [-y]                # prefix 데이터·메뉴 항목 삭제 (add �
 | `wayland` | Wayland 전용: `DISPLAY` 제거 + 레지스트리 `Graphics=wayland` |
 | `dxvk` | 변형의 DXVK를 prefix에 설치 (system32/syswow64 + DllOverrides) |
 | `fileAssoc` | 이 prefix의 앱으로 파일 열기(Wine 파일 연결)도 만들기. 기본은 끔 |
+| `features.<기능>` | 변형이 정의한 기능 켜고 끄기 (`wiku wines`로 목록, 명령은 `--feature <기능>=on\|off\|default`). 끌 때는 그 prefix에서 켠 적이 있을 때만 되돌린다 |
 | `env` | 추가 환경 변수 |
 | `path` | prefix 경로 |
 
@@ -109,6 +110,8 @@ wiku.lib.mkWine {
   runtimeHook = "rm -f $out/share/wine/fonts/tahoma.ttf";   # runtime 을 만든 뒤 ($out = runtime)
   env = { dxvk, runtime }: { MY_VAR = "${dxvk.x64}"; };     # 실행 시 export (attrs 도 됨)
   defaults = { locale = "ko_KR.UTF-8"; wayland = true; dxvk = true; };
+  # prefix 마다 켜고 끄는 기능. 켜면 on.reg, 켠 적이 있는 prefix 를 끄면 off.reg (prefix.reg 다음, wiku 토글 전)
+  features.webview = { description = "가짜 WebView2 런타임"; default = false; on.reg = ./webview-on.reg; off.reg = ./webview-off.reg; };
 }
 ```
 

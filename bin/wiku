@@ -21,8 +21,9 @@
 #   wiku rm <이름> [-y]              prefix 삭제 (데이터, 메뉴 항목. add 로 만든 것은 설정도)
 #     옵션: --wine <wine>  --locale <LANG|default>  --wayland <on|off|default>
 #           --dxvk <on|off|default>  --file-assoc <on|off|default>  --path <디렉터리|default>
-#           --env K=V  --unset-env K
+#           --feature <기능>=<on|off|default>  --env K=V  --unset-env K
 #     file-assoc: Wine 파일 연결(이 prefix 의 앱으로 파일 열기)도 만들기. 기본은 끔
+#     feature: 변형이 정의한 기능 (wiku wines 로 목록. 예: winemiku 의 webview). 끌 때는 켠 적이 있는 prefix 만 되돌린다
 #
 # 설정: 래퍼가 넘기는 WIKU_CONFIG (nix store, home.nix 에서 선언한 wine/prefix) +
 #       $XDG_CONFIG_HOME/wiku/prefixes.json (wiku add/set 으로 만든 prefix). 이름이 겹치면 home.nix 쪽.
@@ -72,6 +73,7 @@ prefix_dir() { local d; d=$(q --arg p "$1" '.prefixes[$p].path // empty'); echo 
 default_prefix() { q '.default // empty'; }
 
 # prefix 하나의 설정을 셸 변수로: NAME PREFIX WINE_NAME RT SHARE LOCALE WAYLAND DXVK FILE_ASSOC OVERRIDE SOURCE
+# FEATS (기능 줄들: 이름 TAB true/false TAB 켤 때 reg TAB 끌 때 reg)
 # (+ env 를 export). 설정 = wine 의 defaults <- prefix 에서 null 이 아닌 값
 load() {
     NAME="$1"
@@ -84,6 +86,10 @@ load() {
         | @sh "WINE_NAME=\($x.wine) RT=\($w.runtime) SHARE=\($w.shares["\($s.wayland)-\($s.dxvk)"])",
           @sh "LOCALE=\($s.locale // "") WAYLAND=\($s.wayland) DXVK=\($s.dxvk) FILE_ASSOC=\($s.fileAssoc)",
           @sh "OVERRIDE=\($x.override // "") SOURCE=\($x.source)",
+          @sh "FEATS=\([($w.features // {}) | to_entries[]
+                        | (($x.features // {})[.key]) as $set
+                        | [.key, (if $set == null then .value.default else $set end | tostring),
+                           (.value.on // ""), (.value.off // "")] | join("\t")] | join("\n"))",
           @sh "ENV_SH=\([($w.env + ($x.env // {})) | to_entries[] | "export \(.key)=\(.value | @sh)"] | join("\n"))"')" ||
         die "설정 읽기 실패 ($NAME)"
     eval "$ENV_SH"
@@ -131,6 +137,8 @@ wines() {
     local w ver defs used
     while IFS=$'\t' read -r w ver defs used; do
         printf '%-12s %-10s %-44s %s\n' "$w" "$ver" "$defs" "${used:--}"
+        q --arg w "$w" '.wines[$w].features // {} | to_entries[]
+            | "    기능 \(.key) (기본 \(if .value.default then "켬" else "끔" end)): \(.value.description)"'
     done < <(q '. as $c | .wines | keys[] as $w | $c.wines[$w] as $x
         | [$w, $x.version,
            ($x.defaults | "locale=\(.locale // "-") wayland=\(.wayland) dxvk=\(.dxvk) fileAssoc=\(.fileAssoc)"),
@@ -175,6 +183,12 @@ apply_opts() {
             --env) [[ "$2" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || die "--env 는 이름=값: $2"
                 ENTRY=$(jq -c --arg k "${2%%=*}" --arg v "${2#*=}" '.env[$k] = $v' <<<"$ENTRY") ;;
             --unset-env) ENTRY=$(jq -c --arg k "$2" 'del(.env[$k])' <<<"$ENTRY") ;;
+            --feature) [[ "$2" =~ ^[A-Za-z0-9_-]+=[a-z0-9]+$ ]] || die "--feature 는 이름=on|off|default: $2"
+                jq -e --arg w "$(jq -r .wine <<<"$ENTRY")" --arg f "${2%%=*}" '.wines[$w].features // {} | has($f)' \
+                    <<<"$CONF" >/dev/null || die "이 prefix 의 wine 에 '${2%%=*}' 기능이 없음 ('wiku wines' 참고)"
+                v=$(onoff "${2#*=}") || exit 1
+                if [ "$v" = null ]; then ENTRY=$(jq -c --arg k "${2%%=*}" 'del(.features[$k])' <<<"$ENTRY")
+                else ENTRY=$(jq -c --arg k "${2%%=*}" --argjson v "$v" '.features[$k] = $v' <<<"$ENTRY"); fi ;;
             *) die "모르는 옵션: $1" ;;
         esac
         shift 2
@@ -188,7 +202,7 @@ cmd_add() {
     valid_name "$name"
     has_prefix "$name" && die "prefix '$name' 이 이미 있음 ($(q --arg p "$name" '.prefixes[$p].source'))"
     has_wine "$wine" || die "wine '$wine' 이 없음 ('wiku wines' 참고)"
-    ENTRY=$(jq -cn --arg w "$wine" '{wine: $w, locale: null, wayland: null, dxvk: null, fileAssoc: null, env: {}, path: null}')
+    ENTRY=$(jq -cn --arg w "$wine" '{wine: $w, locale: null, wayland: null, dxvk: null, fileAssoc: null, features: {}, env: {}, path: null}')
     apply_opts "$@"
     edit_user_config --arg p "$name" --argjson e "$ENTRY" '.prefixes[$p] = $e'
     CONF=$(merged_config) || exit 1
@@ -280,7 +294,8 @@ wine_id() { cat "$RT/.wiku-wine" 2>/dev/null || cat "$RT/.vanilla" 2>/dev/null |
 
 # Wine 빌드 + prefix 데이터(레지스트리, 폰트, DXVK)가 같으면 같은 prefix 로 본다
 prefix_key() {
-    { wine_id; readlink -f "$SHARE" "$SHARE"/*; cat "$SHARE"/*.reg 2>/dev/null; } | sha256sum | cut -d' ' -f1
+    # 기능이 없는 변형은 FEATS 가 비어 예전과 같은 키 (이미 만든 prefix 를 다시 설정하지 않는다)
+    { wine_id; readlink -f "$SHARE" "$SHARE"/*; cat "$SHARE"/*.reg 2>/dev/null; printf '%s' "$FEATS"; } | sha256sum | cut -d' ' -f1
 }
 
 # 설정에 있는 어느 prefix 도 쓰지 않는 템플릿 삭제
@@ -529,6 +544,30 @@ reset_prefix() {
     say "prefix 초기화: $PREFIX"
 }
 
+# .reg 파일을 prefix 에 복사해 regedit 로 적용 (wine 이 읽을 수 있게 prefix 안에 둔다)
+apply_reg() {
+    cp -f "$1" "$PREFIX/.wiku-$2" || die "레지스트리 복사 실패 ($2)"
+    "$WINE" regedit /S "Z:${PREFIX//\//\\}\\.wiku-$2" >/dev/null 2>&1 || die "레지스트리 적용 실패 ($2)"
+}
+
+# 변형이 정의한 기능: 켜졌으면 켜기 reg 를 적용하고 표시 파일을 남긴다. 꺼졌으면 표시 파일이 있을 때만
+# (= 이 prefix 에서 켠 적이 있을 때만) 되돌리기 reg 를 적용한다. 한 번도 켜지 않은 prefix 는 건드리지 않는다
+apply_features() {
+    local name on onreg offreg mark
+    while IFS=$'\t' read -r name on onreg offreg; do
+        [ -n "$name" ] || continue
+        mark="$PREFIX/.wiku-feature-$name"
+        if [ "$on" = true ]; then
+            [ -n "$onreg" ] && apply_reg "$onreg" "feature-$name-on.reg"
+            touch "$mark"
+        elif [ -e "$mark" ]; then
+            [ -n "$offreg" ] && apply_reg "$offreg" "feature-$name-off.reg"
+            rm -f "$mark" "$PREFIX/.wiku-feature-$name-on.reg" "$PREFIX/.wiku-feature-$name-off.reg"
+            say "기능 끔: $name"
+        fi
+    done <<<"$FEATS"
+}
+
 # 기존 prefix 에 Wine 갱신 + DXVK + 변형의 폰트 + 레지스트리 적용
 setup_prefix() {
     local f dll sys32="$PREFIX/drive_c/windows/system32" wow64="$PREFIX/drive_c/windows/syswow64"
@@ -569,12 +608,10 @@ setup_prefix() {
             ln -sfn "$f" "$PREFIX/drive_c/windows/Fonts/${f##*/}"
         done
     fi
-    # 레지스트리: 변형의 prefix.reg 다음에 wiku 토글(wiku.reg) -> 토글이 이긴다
-    for f in prefix.reg wiku.reg; do
-        [ -f "$SHARE/$f" ] || continue
-        cp -f "$SHARE/$f" "$PREFIX/.wiku-$f"
-        "$WINE" regedit /S "Z:${PREFIX//\//\\}\\.wiku-$f" >/dev/null 2>&1 || die "레지스트리 적용 실패 ($f)"
-    done
+    # 레지스트리: 변형의 prefix.reg -> 기능(켜기/되돌리기) -> wiku 토글(wiku.reg). 뒤의 것이 이긴다
+    [ -f "$SHARE/prefix.reg" ] && apply_reg "$SHARE/prefix.reg" prefix.reg
+    apply_features
+    apply_reg "$SHARE/wiku.reg" wiku.reg
     "$WINESERVER" -w
     prefix_key > "$PREFIX/.wiku-prefix"
 }
