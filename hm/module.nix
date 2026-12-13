@@ -47,6 +47,27 @@ let
           (~/.local/share/applications/wiku/<이름>/). null 이면 변형의 기본값 (wiku 기본: 끔)
         '';
       };
+      sandbox = mkOption {
+        type = types.nullOr types.bool;
+        default = null;
+        description = "홈을 숨기고 prefix 와 share 만 보이게 격리해서 실행 (Wayland 전용). null 이면 변형의 기본값 (wiku 기본: 끔)";
+      };
+      net = mkOption {
+        type = types.nullOr types.bool;
+        default = null;
+        description = "샌드박스에서 네트워크 (null 이면 켬)";
+      };
+      audio = mkOption {
+        type = types.nullOr types.bool;
+        default = null;
+        description = "샌드박스에서 PulseAudio 소켓 (소리와 마이크. null 이면 켬)";
+      };
+      share = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "~/Downloads/kakao" "~/Pictures:ro" ];
+        description = "샌드박스에서 보일 디렉터리 (끝에 :ro 면 읽기 전용)";
+      };
       features = mkOption {
         type = types.attrsOf (types.nullOr types.bool);
         default = { };

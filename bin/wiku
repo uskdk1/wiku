@@ -22,6 +22,9 @@
 #     옵션: --wine <wine>  --locale <LANG|default>  --wayland <on|off|default>
 #           --dxvk <on|off|default>  --file-assoc <on|off|default>  --path <디렉터리|default>
 #           --feature <기능>=<on|off|default>  --env K=V  --unset-env K
+#           --sandbox <on|off|default>  --net <on|off|default>  --audio <on|off|default>
+#           --share <디렉터리>[:ro]  --unshare <디렉터리>
+#     sandbox: 홈을 숨기고 prefix 와 --share 만 보이게 실행 (bin/sandbox.sh). 기본은 끔
 #     file-assoc: Wine 파일 연결(이 prefix 의 앱으로 파일 열기)도 만들기. 기본은 끔
 #     feature: 변형이 정의한 기능 (wiku wines 로 목록. 예: winemiku 의 webview). 끌 때는 켠 적이 있는 prefix 만 되돌린다
 #
@@ -42,6 +45,7 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}/wiku"
 TEMPLATES="${WIKU_TEMPLATES:-${XDG_CACHE_HOME:-$HOME/.cache}/wiku/templates}"
 RESERVED="list wines add set rm help"
 DXVK_DLLS="d3d8 d3d9 d3d10core d3d11 dxgi"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/sandbox.sh"
 
 die() { echo "wiku: $*" >&2; exit 1; }
 say() { echo "wiku: $*" >&2; }
@@ -81,10 +85,12 @@ load() {
     has_wine "$wine" || die "prefix '$NAME' 의 wine '$wine' 이 이 wiku 에 없음 ('wiku wines' 참고)"
     eval "$(q --arg p "$NAME" '
         .prefixes[$p] as $x | .wines[$x.wine] as $w
-        | ($w.defaults + ($x | with_entries(select((.key | IN("locale", "wayland", "dxvk", "fileAssoc"))
+        | ($w.defaults + ($x | with_entries(select((.key | IN("locale", "wayland", "dxvk", "fileAssoc", "sandbox", "net", "audio"))
                                                    and .value != null)))) as $s
         | @sh "WINE_NAME=\($x.wine) RT=\($w.runtime) SHARE=\($w.shares["\($s.wayland)-\($s.dxvk)"])",
           @sh "LOCALE=\($s.locale // "") WAYLAND=\($s.wayland) DXVK=\($s.dxvk) FILE_ASSOC=\($s.fileAssoc)",
+          @sh "SANDBOX=\($s.sandbox // false) NET=\($s.net != false) AUDIO=\($s.audio != false)",
+          @sh "SHARES=\($x.share // [] | join("\n"))",
           @sh "OVERRIDE=\($x.override // "") SOURCE=\($x.source)",
           @sh "FEATS=\([($w.features // {}) | to_entries[]
                         | (($x.features // {})[.key]) as $set
@@ -180,6 +186,17 @@ apply_opts() {
                     [[ "$2" = /* ]] || die "--path 는 절대 경로로: $2"
                     ENTRY=$(jq -c --arg v "${2%/}" '.path = $v' <<<"$ENTRY")
                 fi ;;
+            --sandbox|--net|--audio) v=$(onoff "$2") || exit 1
+                ENTRY=$(jq -c --arg k "${1#--}" --argjson v "$v" '.[$k] = $v' <<<"$ENTRY") ;;
+            --share|--unshare) sb_parse_share "$2"
+                [[ "$SB_PATH" = /* ]] || SB_PATH=$(realpath -m -- "$SB_PATH")
+                [[ "$SB_PATH" != *$'\n'* ]] || die "$1 에 줄바꿈은 안 됨"
+                ENTRY=$(jq -c --arg p "$SB_PATH" '.share = [(.share // [])[] | select(. != $p and . != $p + ":ro")]' <<<"$ENTRY")
+                if [ "$1" = --share ]; then
+                    sb_too_wide "$SB_PATH" && die "너무 넓은 공유 경로라서 거부: $2"
+                    v="$SB_PATH"; [ $SB_RO = 1 ] && v+=":ro"
+                    ENTRY=$(jq -c --arg v "$v" '.share += [$v]' <<<"$ENTRY")
+                fi ;;
             --env) [[ "$2" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || die "--env 는 이름=값: $2"
                 ENTRY=$(jq -c --arg k "${2%%=*}" --arg v "${2#*=}" '.env[$k] = $v' <<<"$ENTRY") ;;
             --unset-env) ENTRY=$(jq -c --arg k "$2" 'del(.env[$k])' <<<"$ENTRY") ;;
@@ -238,6 +255,7 @@ cmd_rm() {
         read -r -p "wiku: '$name' 의 prefix($PREFIX)와 그 안에 설치한 앱을 모두 지울까요? [y/N] " answer
         [[ "$answer" = [yY]* ]] || die "취소"
     fi
+    sb_stop_locked "$(sb_dir)"
     [ -e "$PREFIX" ] && delete_prefix
     clean_menus
     if [ "$SOURCE" = user ]; then
@@ -263,6 +281,7 @@ kill_prefix() {
 # 설정에 있는 wine 들의 wineserver 로 뜬 프로세스만 (다른 Wine 설치는 건드리지 않음)
 kill_all() {
     local servers pid exe p r n=0
+    sb_stop_all && n=1
     servers=$(q '.wines[].runtime' | sort -u | while IFS= read -r r; do readlink -f "$r/bin/wineserver"; done)
     for pid in $(pgrep -x wineserver); do
         exe=$(readlink -f "/proc/$pid/exe" 2>/dev/null) || continue
@@ -619,12 +638,13 @@ setup_prefix() {
 ensure_prefix() {
     local key template
     key=$(prefix_key) template="$TEMPLATES/$key"
-    if [ -e "$PREFIX" ] && [ ! -d "$PREFIX/drive_c" ]; then
+    # 샌드박스 안의 prefix 는 마운트 지점이라 항상 있고 지울 수 없다: 만들다 만 것은 그 자리에서 다시
+    if [ -z "${WIKU_IN_SANDBOX:-}" ] && [ -e "$PREFIX" ] && [ ! -d "$PREFIX/drive_c" ]; then
         say "drive_c 가 없음 -> prefix 를 새로 만든다"
         reset_prefix
     fi
-    if [ ! -d "$PREFIX" ]; then
-        if [ -f "$template/.wiku-prefix" ]; then
+    if [ ! -d "$PREFIX" ] || { [ -n "${WIKU_IN_SANDBOX:-}" ] && [ ! -f "$PREFIX/.wiku-prefix" ]; }; then
+        if [ -z "${WIKU_IN_SANDBOX:-}" ] && [ -f "$template/.wiku-prefix" ]; then
             mkdir -p "$(dirname "$PREFIX")"
             cp -a --reflink=auto "$template" "$PREFIX" || die "템플릿 복사 실패"
             say "prefix 생성 (템플릿): $PREFIX"
@@ -642,6 +662,7 @@ ensure_prefix() {
             setup_prefix
         ) || exit 1
         rm -f "$PREFIX/.wiku-prefix.tmp"
+        [ -z "${WIKU_IN_SANDBOX:-}" ] || return 0
         rm -rf "$template.tmp"; mkdir -p "$TEMPLATES"
         if cp -a --reflink=auto "$PREFIX" "$template.tmp" && mv -T "$template.tmp" "$template"; then
             say "템플릿 저장: $template"
@@ -697,6 +718,13 @@ LOCALE="${WIKU_LANG:-$LOCALE}"
 # Wayland 전용: X11 드라이버가 못 뜨게 (레지스트리 Graphics=wayland 는 share/wiku.reg)
 [ "$WAYLAND" = true ] && unset DISPLAY
 
+if [ -n "${WIKU_IN_SANDBOX:-}" ]; then
+    MENUS_OK=0 # 호스트의 앱 메뉴는 건드리지 않는다
+elif [ "$SANDBOX" = true ]; then
+    sb_main "$@"
+else
+    sb_stop_locked "$(sb_dir)" # 샌드박스를 껐는데 아직 떠 있으면 (wineserver 가 둘이 되지 않게)
+fi
 case "$1" in
     --kill) kill_prefix "$PREFIX" "$WINESERVER"; exit 0 ;;
 esac
@@ -709,6 +737,13 @@ if [ "$1" = --reset ]; then
     [ $# -eq 0 ] && exit 0
 fi
 ensure_prefix
+if [ -n "${WIKU_IN_SANDBOX:-}" ]; then
+    # 홈이 안 보여서 끊긴 사용자 폴더 링크(문서, 다운로드 등)는 prefix 안의 진짜 폴더로
+    for l in "$PREFIX"/drive_c/users/*/*; do
+        [ -L "$l" ] && [ ! -e "$l" ] && rm -f "$l" && mkdir -p "$l"
+    done
+    [ "$1" = --prepare ] && exit 0
+fi
 if [ "$1" = --menus ]; then sync_menus force; exit 0; fi
 # prefix 만 맞추고 실행 환경을 셸 코드로 출력 (wine 은 부르는 쪽이 직접 실행. 패치셋 개발 셸 등):
 #   eval "$(wiku kakao --env)" && "$WIKU_WINE" app.exe

@@ -17,7 +17,7 @@ jobs:
       - uses: cachix/install-nix-action@v31
 
       - name: 실행기 문법
-        run: bash -n bin/wiku
+        run: bash -n bin/wiku && bash -n bin/sandbox.sh
 
       - name: staging 변형 빌드
         run: |

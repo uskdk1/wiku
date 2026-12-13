@@ -49,6 +49,9 @@ wiku rm game [-y]                # prefix 데이터·메뉴 항목 삭제 (add �
 | `dxvk` | 변형의 DXVK를 prefix에 설치 (system32/syswow64 + DllOverrides) |
 | `fileAssoc` | 이 prefix의 앱으로 파일 열기(Wine 파일 연결)도 만들기. 기본은 끔 |
 | `features.<기능>` | 변형이 정의한 기능 켜고 끄기 (`wiku wines`로 목록, 명령은 `--feature <기능>=on\|off\|default`). 끌 때는 그 prefix에서 켠 적이 있을 때만 되돌린다 |
+| `sandbox` | 격리해서 실행 (아래 [샌드박스](#샌드박스)). 기본은 끔 |
+| `net`, `audio` | 샌드박스에서 네트워크, 소리(마이크 포함). 기본은 켬 |
+| `share` | 샌드박스에서 보일 디렉터리 (`--share <디렉터리>[:ro]`, `--unshare <디렉터리>`) |
 | `env` | 추가 환경 변수 |
 | `path` | prefix 경로 |
 
@@ -60,6 +63,30 @@ wiku rm game [-y]                # prefix 데이터·메뉴 항목 삭제 (add �
 - Wine이 바뀌면 `wineboot -u`로 prefix를 갱신한다. Nix store는 mtime이 항상 1이라 Wine이 스스로 못 한다.
 - 변형의 레지스트리(`prefix.reg`)를 먼저, wiku 토글(`wiku.reg`)을 그다음에 적용한다. 토글이 이긴다.
 - 안전장치: wiku가 만든 prefix(`.wiku-prefix` 표시)만 지운다.
+
+### 샌드박스
+
+Wine은 보안 경계가 아니라서, 기본 상태의 Windows 프로그램은 내 계정으로 읽고 쓸 수 있는 모든 것에 닿는다.
+
+```bash
+wiku set game --sandbox on --wayland on --net off --share ~/Games/installers:ro
+```
+
+| | 샌드박스 안에서 |
+|---|---|
+| 파일 | prefix, `--share` 디렉터리, `/nix/store`와 최소한의 시스템 파일만. 홈은 비어 있다 |
+| 화면 | Wayland만 (security-context: 화면 캡처·가상 키보드 등은 컴포지터가 막는다). X11 없음 |
+| 네트워크 | 별도 네임스페이스 + `pasta`. 호스트의 localhost 서비스는 안 보인다. **LAN과 인터넷은 열려 있다** (`--net off`로 끔) |
+| 소리 | PulseAudio 소켓만. **마이크 녹음이 가능하다** (`--audio off`로 끔) |
+| 장치 | GPU만. 게임패드·카메라·PipeWire 직접 접속(JACK/ASIO)은 안 됨 |
+| D-Bus | 없음 (알림, 트레이, 파일 선택 창 연동 없음) |
+
+- 컴포지터가 `wp_security_context_v1`을 지원해야 한다 (niri, sway 등).
+- 사용자 폴더(문서, 다운로드 등)의 홈 링크는 prefix 안의 실제 폴더로 바뀐다.
+- 앱 메뉴는 새로 만들지 않는다 (격리 전에 만든 것은 그대로 쓸 수 있다). `--env`, `--menus`는 안 된다.
+- prefix마다 샌드박스 하나가 `--kill`할 때까지 떠 있다. 설정을 바꾸면 `--kill` 후에 적용된다.
+- 커널은 호스트와 같이 쓴다. 악성코드를 일부러 돌릴 때는 VM을 쓸 것.
+- 믿지 못할 것을 돌린 prefix는 격리를 끄기 전에 `--reset` 먼저.
 
 ### 앱 메뉴
 

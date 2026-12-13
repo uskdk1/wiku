@@ -50,18 +50,37 @@ let
       wayland = p.wayland or null;
       dxvk = p.dxvk or null;
       fileAssoc = p.fileAssoc or null;
+      sandbox = p.sandbox or null;
+      net = p.net or null;
+      audio = p.audio or null;
+      share = p.share or [ ];
       features = p.features or { };
       env = p.env or { };
       path = p.path or null;
       override = p.override or null;
     };
 
+  # 샌드박스용 Wayland security-context 소켓 (tools/wl-secctx.c)
+  wlSecctx = pkgs.runCommandCC "wl-secctx"
+    {
+      nativeBuildInputs = [ pkgs.pkg-config pkgs.wayland-scanner ];
+      buildInputs = [ pkgs.wayland ];
+    } ''
+    xml=${pkgs.wayland-protocols}/share/wayland-protocols/staging/security-context/security-context-v1.xml
+    wayland-scanner client-header $xml security-context-v1.h
+    wayland-scanner private-code $xml security-context-v1.c
+    mkdir -p $out/bin
+    $CC -O2 -I. -o $out/bin/wl-secctx ${../tools/wl-secctx.c} security-context-v1.c \
+      $(pkg-config --cflags --libs wayland-client)
+  '';
+
   # 실행기가 쓰는 명령들
   # (desktop-file-utils, shared-mime-info: 파일 연결을 만들 때 데이터베이스 갱신)
   path = lib.makeBinPath (with pkgs; [
     coreutils findutils gnugrep gnused gawk procps util-linux diffutils jq
     desktop-file-utils shared-mime-info
-  ]);
+    bubblewrap passt # 샌드박스
+  ] ++ [ wlSecctx ]);
 
   config = pkgs.writeText "wiku-config.json" (builtins.toJSON {
     inherit default;
@@ -79,6 +98,7 @@ pkgs.runCommand name
   passthru = passthru // { inherit config path; };
 } ''
   install -Dm755 ${../bin/wiku} $out/libexec/wiku
+  install -m644 ${../bin/sandbox.sh} $out/libexec/sandbox.sh
   patchShebangs $out/libexec/wiku
   makeWrapper $out/libexec/wiku $out/bin/wiku \
     --prefix PATH : ${path} \
