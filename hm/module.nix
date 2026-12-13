@@ -62,6 +62,14 @@ let
         default = null;
         description = "샌드박스에서 PulseAudio 소켓 (소리와 마이크. null 이면 켬)";
       };
+      pipewire = mkOption {
+        type = types.nullOr types.bool;
+        default = null;
+        description = ''
+          샌드박스에서 PipeWire 소켓 (rustasio 등). 다른 앱의 소리 녹음, 오디오 연결 바꾸기도 가능해진다.
+          null 이면 끔
+        '';
+      };
       share = mkOption {
         type = types.listOf types.str;
         default = [ ];

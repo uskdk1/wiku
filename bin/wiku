@@ -23,7 +23,8 @@
 #           --dxvk <on|off|default>  --file-assoc <on|off|default>  --path <디렉터리|default>
 #           --feature <기능>=<on|off|default>  --env K=V  --unset-env K
 #           --sandbox <on|off|default>  --net <on|off|default>  --audio <on|off|default>
-#           --share <디렉터리>[:ro]  --unshare <디렉터리>
+#           --pipewire <on|off|default>  --share <디렉터리>[:ro]  --unshare <디렉터리>
+#     pipewire: 샌드박스에 PipeWire 소켓까지 (rustasio 등). 다른 앱의 소리도 녹음할 수 있어 기본은 끔
 #     sandbox: 홈을 숨기고 prefix 와 --share 만 보이게 실행 (bin/sandbox.sh). 기본은 끔
 #     file-assoc: Wine 파일 연결(이 prefix 의 앱으로 파일 열기)도 만들기. 기본은 끔
 #     feature: 변형이 정의한 기능 (wiku wines 로 목록. 예: winemiku 의 webview). 끌 때는 켠 적이 있는 prefix 만 되돌린다
@@ -85,11 +86,11 @@ load() {
     has_wine "$wine" || die "prefix '$NAME' 의 wine '$wine' 이 이 wiku 에 없음 ('wiku wines' 참고)"
     eval "$(q --arg p "$NAME" '
         .prefixes[$p] as $x | .wines[$x.wine] as $w
-        | ($w.defaults + ($x | with_entries(select((.key | IN("locale", "wayland", "dxvk", "fileAssoc", "sandbox", "net", "audio"))
+        | ($w.defaults + ($x | with_entries(select((.key | IN("locale", "wayland", "dxvk", "fileAssoc", "sandbox", "net", "audio", "pipewire"))
                                                    and .value != null)))) as $s
         | @sh "WINE_NAME=\($x.wine) RT=\($w.runtime) SHARE=\($w.shares["\($s.wayland)-\($s.dxvk)"])",
           @sh "LOCALE=\($s.locale // "") WAYLAND=\($s.wayland) DXVK=\($s.dxvk) FILE_ASSOC=\($s.fileAssoc)",
-          @sh "SANDBOX=\($s.sandbox // false) NET=\($s.net != false) AUDIO=\($s.audio != false)",
+          @sh "SANDBOX=\($s.sandbox // false) NET=\($s.net != false) AUDIO=\($s.audio != false) PIPEWIRE=\($s.pipewire // false)",
           @sh "SHARES=\($x.share // [] | join("\n"))",
           @sh "OVERRIDE=\($x.override // "") SOURCE=\($x.source)",
           @sh "FEATS=\([($w.features // {}) | to_entries[]
@@ -186,7 +187,7 @@ apply_opts() {
                     [[ "$2" = /* ]] || die "--path 는 절대 경로로: $2"
                     ENTRY=$(jq -c --arg v "${2%/}" '.path = $v' <<<"$ENTRY")
                 fi ;;
-            --sandbox|--net|--audio) v=$(onoff "$2") || exit 1
+            --sandbox|--net|--audio|--pipewire) v=$(onoff "$2") || exit 1
                 ENTRY=$(jq -c --arg k "${1#--}" --argjson v "$v" '.[$k] = $v' <<<"$ENTRY") ;;
             --share|--unshare) sb_parse_share "$2"
                 [[ "$SB_PATH" = /* ]] || SB_PATH=$(realpath -m -- "$SB_PATH")

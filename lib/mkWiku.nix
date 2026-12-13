@@ -53,6 +53,7 @@ let
       sandbox = p.sandbox or null;
       net = p.net or null;
       audio = p.audio or null;
+      pipewire = p.pipewire or null;
       share = p.share or [ ];
       features = p.features or { };
       env = p.env or { };

@@ -113,6 +113,10 @@ sb_bwrap_args() {
     SB_ARGS+=(--tmpfs "$HOME" --perms 0700 --dir "$rt" --ro-bind "$d/ro" "$d/ro")
     [ -e "$d/wayland" ] && SB_ARGS+=(--ro-bind "$d/wayland" "$rt/wayland-0")
     [ "$AUDIO" = true ] && SB_ARGS+=(--ro-bind-try "$rt/pulse/native" "$rt/pulse/native")
+    # PipeWire 직접 접속 (rustasio 등). PulseAudio 소켓보다 할 수 있는 것이 많다
+    if [ "$PIPEWIRE" = true ]; then
+        SB_ARGS+=(--ro-bind-try "$rt/pipewire-0" "$rt/pipewire-0" --ro-bind-try /etc/pipewire /etc/pipewire)
+    fi
     # 개발용: store 밖의 wiku / runtime
     case "$SB_SELF" in /nix/store/*) ;; *) SB_ARGS+=(--ro-bind "${SB_SELF%/*}" "${SB_SELF%/*}") ;; esac
     case "$RT" in /nix/store/*) ;; *) SB_ARGS+=(--ro-bind "$RT" "$RT") ;; esac
@@ -144,7 +148,7 @@ sb_env() {
     for v in $(awk 'BEGIN { for (v in ENVIRON) if (v ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print v }'); do
         case "$v" in
             WINEPREFIX|WINESERVER|WINELOADER) ;;
-            LANG|LANGUAGE|LC_*|LOCALE_ARCHIVE|TZ|TZDIR|TERM|WINE*|DXVK_*|VKD3D_*|VK_*|MESA_*|__GL*|WIKU_LANG|WIKU_LOG*)
+            LANG|LANGUAGE|LC_*|LOCALE_ARCHIVE|TZ|TZDIR|TERM|WINE*|DXVK_*|VKD3D_*|VK_*|MESA_*|__GL*|PIPEWIRE_LATENCY|PIPEWIRE_QUANTUM|RUSTASIO_*|WIKU_LANG|WIKU_LOG*)
                 SB_ENV+=("$v=${!v}") ;;
         esac
     done
@@ -160,7 +164,7 @@ sb_up() {
     exec {lock}>"$d.lock"
     flock -w 120 "$lock" || die "샌드박스 잠금 실패"
     mkdir -p "$d/ro"
-    sig=$(printf '%s\n' "$PREFIX" "$NET" "$AUDIO" "$SHARES" "$RT" "$SB_SELF" "${WIKU_LOG:-0}" "${WAYLAND_DISPLAY:-}" |
+    sig=$(printf '%s\n' "$PREFIX" "$NET" "$AUDIO" "$PIPEWIRE" "$SHARES" "$RT" "$SB_SELF" "${WIKU_LOG:-0}" "${WAYLAND_DISPLAY:-}" |
         sha256sum | cut -d' ' -f1)
     if sb_alive "$d"; then
         if [ "$(cat "$d/sig" 2>/dev/null)" = "$sig" ] && sb_pid_alive "$d/wayland.pid"; then

@@ -51,6 +51,7 @@ wiku rm game [-y]                # prefix 데이터·메뉴 항목 삭제 (add �
 | `features.<기능>` | 변형이 정의한 기능 켜고 끄기 (`wiku wines`로 목록, 명령은 `--feature <기능>=on\|off\|default`). 끌 때는 그 prefix에서 켠 적이 있을 때만 되돌린다 |
 | `sandbox` | 격리해서 실행 (아래 [샌드박스](#샌드박스)). 기본은 끔 |
 | `net`, `audio` | 샌드박스에서 네트워크, 소리(마이크 포함). 기본은 켬 |
+| `pipewire` | 샌드박스에서 PipeWire 직접 접속 (rustasio 등). 기본은 끔 |
 | `share` | 샌드박스에서 보일 디렉터리 (`--share <디렉터리>[:ro]`, `--unshare <디렉터리>`) |
 | `env` | 추가 환경 변수 |
 | `path` | prefix 경로 |
@@ -78,9 +79,12 @@ wiku set game --sandbox on --wayland on --net off --share ~/Games/installers:ro
 | 화면 | Wayland만 (security-context: 화면 캡처·가상 키보드 등은 컴포지터가 막는다). X11 없음 |
 | 네트워크 | 별도 네임스페이스 + `pasta`. 호스트의 localhost 서비스는 안 보인다. **LAN과 인터넷은 열려 있다** (`--net off`로 끔) |
 | 소리 | PulseAudio 소켓만. **마이크 녹음이 가능하다** (`--audio off`로 끔) |
-| 장치 | GPU만. 게임패드·카메라·PipeWire 직접 접속(JACK/ASIO)은 안 됨 |
+| PipeWire | 기본은 없음. `--pipewire on`이면 직접 접속 (rustasio 등). **다른 앱의 소리까지 녹음하고 오디오 연결을 바꿀 수 있다** |
+| 장치 | GPU만. 게임패드·카메라는 안 됨 |
 | D-Bus | 없음 (알림, 트레이, 파일 선택 창 연동 없음) |
 
+- rustasio: `--pipewire on --share ~/.local/share/rustasio:ro --share ~/.config/rustasio:ro`. `WINEDLLPATH`는 그대로 쓴다
+  (설정 디렉터리를 안 열면 안에서는 기본 설정으로 돈다).
 - 컴포지터가 `wp_security_context_v1`을 지원해야 한다 (niri, sway 등).
 - 사용자 폴더(문서, 다운로드 등)의 홈 링크는 prefix 안의 실제 폴더로 바뀐다.
 - 앱 메뉴는 새로 만들지 않는다 (격리 전에 만든 것은 그대로 쓸 수 있다). `--env`, `--menus`는 안 된다.

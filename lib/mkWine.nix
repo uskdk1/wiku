@@ -198,6 +198,7 @@ let
       sandbox = false; # 홈을 숨기고 격리해서 실행 (bin/sandbox.sh)
       net = true; # 샌드박스에서 네트워크
       audio = true; # 샌드박스에서 소리 (마이크 포함)
+      pipewire = false; # 샌드박스에서 PipeWire 직접 접속
     } // defaults;
     env = if lib.isFunction env then env { inherit dxvk runtime; } else env;
     version = base.version;
