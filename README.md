@@ -75,20 +75,25 @@ wiku set game --sandbox on --wayland on --net off --share ~/Games/installers:ro
 
 | | 샌드박스 안에서 |
 |---|---|
-| 파일 | prefix, `--share` 디렉터리, `/nix/store`와 최소한의 시스템 파일만. 홈은 비어 있다 |
+| 파일 | prefix, `--share` 디렉터리, `/nix/store`와 최소한의 시스템 파일만. 홈은 비어 있다. **`/nix/store` 전체가 읽기 전용으로 보인다** (home-manager 결과물 등 내 설정으로 만든 파일 포함. store에 비밀을 두지 말 것) |
+| `/sys` | 읽기 전용. DMI(제품명·제조사)와 호스트 네트워크 장치(MAC 주소)는 가린다 |
 | 화면 | Wayland만 (security-context: 화면 캡처·가상 키보드 등은 컴포지터가 막는다). X11 없음 |
 | 네트워크 | 별도 네임스페이스 + `pasta`. 호스트의 localhost 서비스는 안 보인다. **LAN과 인터넷은 열려 있다** (`--net off`로 끔) |
-| 소리 | PulseAudio 소켓만. **마이크 녹음이 가능하다** (`--audio off`로 끔) |
-| PipeWire | 기본은 없음. `--pipewire on`이면 직접 접속 (rustasio 등). **다른 앱의 소리까지 녹음하고 오디오 연결을 바꿀 수 있다** |
+| 소리 | 샌드박스마다 따로 띄우는 pipewire-pulse로만 (모듈 로드 금지, 다른 앱의 스트림·기본 장치는 못 바꾼다). **마이크와 다른 앱이 내는 소리를 녹음할 수 있고, 소리를 내는 다른 앱 이름과 재생 중인 제목이 보인다** (`--audio off`로 끔). 호스트가 PipeWire가 아니면 소리 없음 |
+| PipeWire | 기본은 없음. `--pipewire on`이면 직접 접속 (rustasio 등). 위의 제한이 없다: **오디오 연결과 다른 앱의 스트림을 바꿀 수 있다** |
 | 장치 | GPU만. 게임패드·카메라는 안 됨 |
 | D-Bus | 없음 (알림, 트레이, 파일 선택 창 연동 없음) |
+| 커널 | 호스트와 같이 쓴다. seccomp로 쓰지 않는 시스템 호출(`io_uring`, `bpf`, `perf_event_open`, `keyctl`, 마운트 등)과 유닉스·IPv4/6·netlink 말고의 소켓을 막는다 |
 
 - rustasio: `--pipewire on --share ~/.local/share/rustasio:ro --share ~/.config/rustasio:ro`. `WINEDLLPATH`는 그대로 쓴다
   (설정 디렉터리를 안 열면 안에서는 기본 설정으로 돈다).
 - 컴포지터가 `wp_security_context_v1`을 지원해야 한다 (niri, sway 등).
 - 사용자 폴더(문서, 다운로드 등)의 홈 링크는 prefix 안의 실제 폴더로 바뀐다.
+- 안의 홈은 샌드박스가 내려가면 비워진다. 캐시(셰이더 등, `XDG_CACHE_HOME`)는 prefix 안 `.wiku-cache`에 남는다.
 - 앱 메뉴는 새로 만들지 않는다 (격리 전에 만든 것은 그대로 쓸 수 있다). `--env`, `--menus`는 안 된다.
-- prefix마다 샌드박스 하나가 `--kill`할 때까지 떠 있다. 설정을 바꾸면 `--kill` 후에 적용된다.
+- prefix마다 샌드박스 하나를 같이 쓰고, 이 prefix의 Wine(wineserver)과 이 prefix를 실행 중인 wiku가 모두 끝나면 내려간다.
+  안의 프로그램이 띄운 Linux 프로세스도 이때 같이 끝난다. Wine 프로세스가 남아 있으면 샌드박스도 남는다 (`--kill`).
+- 설정을 바꾸면 다음 샌드박스부터 적용된다 (실행 중이면 `--kill` 후에).
 - 커널은 호스트와 같이 쓴다. 악성코드를 일부러 돌릴 때는 VM을 쓸 것.
 - 믿지 못할 것을 돌린 prefix는 격리를 끄기 전에 `--reset` 먼저.
 

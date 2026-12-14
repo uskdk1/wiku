@@ -75,13 +75,23 @@ let
       $(pkg-config --cflags --libs wayland-client)
   '';
 
+  # 샌드박스에 들어가는 실행에 no_new_privs + seccomp 를 건다 (tools/wiku-sbexec.c)
+  sbExec = pkgs.runCommandCC "wiku-sbexec"
+    {
+      nativeBuildInputs = [ pkgs.pkg-config ];
+      buildInputs = [ pkgs.libseccomp ];
+    } ''
+    mkdir -p $out/bin
+    $CC -O2 -Wall -o $out/bin/wiku-sbexec ${../tools/wiku-sbexec.c} $(pkg-config --cflags --libs libseccomp)
+  '';
+
   # 실행기가 쓰는 명령들
   # (desktop-file-utils, shared-mime-info: 파일 연결을 만들 때 데이터베이스 갱신)
   path = lib.makeBinPath (with pkgs; [
     coreutils findutils gnugrep gnused gawk procps util-linux diffutils jq
     desktop-file-utils shared-mime-info
-    bubblewrap passt # 샌드박스
-  ] ++ [ wlSecctx ]);
+    bubblewrap passt pipewire # 샌드박스 (pipewire: 샌드박스용 pipewire-pulse)
+  ] ++ [ wlSecctx sbExec ]);
 
   config = pkgs.writeText "wiku-config.json" (builtins.toJSON {
     inherit default;

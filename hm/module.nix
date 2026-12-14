@@ -60,13 +60,13 @@ let
       audio = mkOption {
         type = types.nullOr types.bool;
         default = null;
-        description = "샌드박스에서 PulseAudio 소켓 (소리와 마이크. null 이면 켬)";
+        description = "샌드박스에서 소리 (샌드박스용 pipewire-pulse: 모듈 로드 금지. 마이크와 다른 앱 소리의 녹음은 된다. null 이면 켬)";
       };
       pipewire = mkOption {
         type = types.nullOr types.bool;
         default = null;
         description = ''
-          샌드박스에서 PipeWire 소켓 (rustasio 등). 다른 앱의 소리 녹음, 오디오 연결 바꾸기도 가능해진다.
+          샌드박스에서 PipeWire 소켓 (rustasio 등). audio 와 달리 제한이 없어 오디오 연결, 다른 앱의 스트림도 바꿀 수 있다.
           null 이면 끔
         '';
       };

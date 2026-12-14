@@ -197,7 +197,7 @@ let
       fileAssoc = false; # Wine 파일 연결(.reg 등을 Wine 앱으로 열기) 도 앱 메뉴와 함께 만들기
       sandbox = false; # 홈을 숨기고 격리해서 실행 (bin/sandbox.sh)
       net = true; # 샌드박스에서 네트워크
-      audio = true; # 샌드박스에서 소리 (마이크 포함)
+      audio = true; # 샌드박스에서 소리 (녹음 포함. 샌드박스용 pipewire-pulse)
       pipewire = false; # 샌드박스에서 PipeWire 직접 접속
     } // defaults;
     env = if lib.isFunction env then env { inherit dxvk runtime; } else env;

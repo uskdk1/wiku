@@ -24,7 +24,7 @@
 #           --feature <기능>=<on|off|default>  --env K=V  --unset-env K
 #           --sandbox <on|off|default>  --net <on|off|default>  --audio <on|off|default>
 #           --pipewire <on|off|default>  --share <디렉터리>[:ro]  --unshare <디렉터리>
-#     pipewire: 샌드박스에 PipeWire 소켓까지 (rustasio 등). 다른 앱의 소리도 녹음할 수 있어 기본은 끔
+#     pipewire: 샌드박스에 PipeWire 소켓까지 (rustasio 등). 제한 없이 오디오 연결을 바꿀 수 있어 기본은 끔
 #     sandbox: 홈을 숨기고 prefix 와 --share 만 보이게 실행 (bin/sandbox.sh). 기본은 끔
 #     file-assoc: Wine 파일 연결(이 prefix 의 앱으로 파일 열기)도 만들기. 기본은 끔
 #     feature: 변형이 정의한 기능 (wiku wines 로 목록. 예: winemiku 의 webview). 끌 때는 켠 적이 있는 prefix 만 되돌린다
@@ -743,6 +743,8 @@ if [ -n "${WIKU_IN_SANDBOX:-}" ]; then
     for l in "$PREFIX"/drive_c/users/*/*; do
         [ -L "$l" ] && [ ! -e "$l" ] && rm -f "$l" && mkdir -p "$l"
     done
+    # 캐시 디렉터리 (sb_env 가 prefix 안으로 정한다. 스스로 만들지 않는 프로그램이 있어서)
+    [ -n "${XDG_CACHE_HOME:-}" ] && mkdir -p "$XDG_CACHE_HOME"
     [ "$1" = --prepare ] && exit 0
 fi
 if [ "$1" = --menus ]; then sync_menus force; exit 0; fi
