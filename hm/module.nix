@@ -66,7 +66,8 @@ let
         type = types.nullOr types.bool;
         default = null;
         description = ''
-          샌드박스에서 PipeWire 소켓 (rustasio 등). audio 와 달리 제한이 없어 오디오 연결, 다른 앱의 스트림도 바꿀 수 있다.
+          샌드박스에서 PipeWire 소켓 (rustasio 등). audio 와 달리 제한이 없어 오디오 연결, 다른 앱의 스트림도 바꿀 수 있고
+          PipeWire 에 있는 카메라의 영상도 가져올 수 있다.
           null 이면 끔
         '';
       };

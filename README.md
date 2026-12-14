@@ -51,7 +51,7 @@ wiku rm game [-y]                # prefix 데이터·메뉴 항목 삭제 (add �
 | `features.<기능>` | 변형이 정의한 기능 켜고 끄기 (`wiku wines`로 목록, 명령은 `--feature <기능>=on\|off\|default`). 끌 때는 그 prefix에서 켠 적이 있을 때만 되돌린다 |
 | `sandbox` | 격리해서 실행 (아래 [샌드박스](#샌드박스)). 기본은 끔 |
 | `net`, `audio` | 샌드박스에서 네트워크, 소리(마이크 포함). 기본은 켬 |
-| `pipewire` | 샌드박스에서 PipeWire 직접 접속 (rustasio 등). 기본은 끔 |
+| `pipewire` | 샌드박스에서 PipeWire 직접 접속 (rustasio 등). 제한이 없어 PipeWire에 있는 카메라도 보인다. 기본은 끔 |
 | `share` | 샌드박스에서 보일 디렉터리 (`--share <디렉터리>[:ro]`, `--unshare <디렉터리>`) |
 | `env` | 추가 환경 변수 |
 | `path` | prefix 경로 |
@@ -80,13 +80,14 @@ wiku set game --sandbox on --wayland on --net off --share ~/Games/installers:ro
 | 화면 | Wayland만 (security-context: 화면 캡처·가상 키보드 등은 컴포지터가 막는다). X11 없음 |
 | 네트워크 | 별도 네임스페이스 + `pasta`. 호스트의 localhost 서비스는 안 보인다. **LAN과 인터넷은 열려 있다** (`--net off`로 끔) |
 | 소리 | 샌드박스마다 따로 띄우는 pipewire-pulse로만 (모듈 로드 금지, 다른 앱의 스트림·기본 장치는 못 바꾼다). **마이크와 다른 앱이 내는 소리를 녹음할 수 있고, 소리를 내는 다른 앱 이름과 재생 중인 제목이 보인다** (`--audio off`로 끔). 호스트가 PipeWire가 아니면 소리 없음 |
-| PipeWire | 기본은 없음. `--pipewire on`이면 직접 접속 (rustasio 등). 위의 제한이 없다: **오디오 연결과 다른 앱의 스트림을 바꿀 수 있다** |
-| 장치 | GPU만. 게임패드·카메라는 안 됨 |
+| PipeWire | 기본은 없음. `--pipewire on`이면 직접 접속 (rustasio 등). 위의 제한이 없다: **오디오 연결과 다른 앱의 스트림을 바꿀 수 있고, PipeWire에 있는 카메라(WirePlumber가 만드는 V4L2/libcamera 노드)의 영상도 가져올 수 있다** |
+| 장치 | GPU만. 게임패드·카메라는 안 됨 (단 `--pipewire on`이면 PipeWire를 거쳐 카메라가 보인다) |
 | D-Bus | 없음 (알림, 트레이, 파일 선택 창 연동 없음) |
 | 커널 | 호스트와 같이 쓴다. seccomp로 쓰지 않는 시스템 호출(`io_uring`, `bpf`, `perf_event_open`, `keyctl`, 마운트 등)과 유닉스·IPv4/6·netlink 말고의 소켓을 막는다 |
 
 - rustasio: `--pipewire on --share ~/.local/share/rustasio:ro --share ~/.config/rustasio:ro`. `WINEDLLPATH`는 그대로 쓴다
   (설정 디렉터리를 안 열면 안에서는 기본 설정으로 돈다).
+  `--pipewire on`이면 카메라도 열리니, 필요 없으면 WirePlumber의 카메라 감시(v4l2/libcamera)를 끄면 PipeWire에서 카메라 노드가 사라진다.
 - 컴포지터가 `wp_security_context_v1`을 지원해야 한다 (niri, sway 등).
 - 사용자 폴더(문서, 다운로드 등)의 홈 링크는 prefix 안의 실제 폴더로 바뀐다.
 - 안의 홈은 샌드박스가 내려가면 비워진다. 캐시(셰이더 등, `XDG_CACHE_HOME`)는 prefix 안 `.wiku-cache`에 남는다.
