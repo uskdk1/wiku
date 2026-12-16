@@ -75,10 +75,12 @@ let
             install -Dm755 server/wineserver $out/bin/wineserver; continue
           fi
           top=''${d%%/*} name=''${d#*/}
-          case "$name" in
-            *.*) mod=$name ;;
-            *) if [ "$top" = programs ]; then mod=$name.exe; else mod=$name.dll; fi ;;
-          esac
+          # 디렉터리 이름이 곧 파일 이름인 모듈(winewayland.drv, msvcrt40.dll 등)이 아니면 .dll/.exe 를 붙인다.
+          # 점이 있다고 파일 이름은 아니다: windows.ui.notifications 같은 WinRT 모듈은 windows.ui.notifications.dll
+          mod=$name
+          if [ ! -f "$d/x86_64-windows/$mod" ] && [ ! -f "$d/i386-windows/$mod" ]; then
+            if [ "$top" = programs ]; then mod=$name.exe; else mod=$name.dll; fi
+          fi
           so=''${mod%.*}.so n=0
           for arch in x86_64-windows i386-windows; do
             if [ -f "$d/$arch/$mod" ]; then
