@@ -29,13 +29,28 @@ let
   key = w: d: "${lib.boolToString w}-${lib.boolToString d}";
 
   wineEntry = n: pkg:
-    let v = pkg.wiku or pkg;
+    let
+      v = pkg.wiku or pkg;
+      # 선언한 prefix 중에 이 기능을 켠 것이 있나
+      enabled = f: feat: lib.any
+        (p: p.wine == n && (
+          let set = (p.features or { }).${f} or null;
+          in if set == null then feat.default else set))
+        (lib.attrValues prefixes);
     in {
       version = v.version;
       runtime = "${v.runtime}";
       defaults = v.defaults;
       env = v.env;
-      features = v.features or { };
+      # requires: 켠 prefix 가 선언돼 있을 때만 진짜 의존성으로 남겨 함께 받게 한다. 아니면 경로 글자만
+      # 적어 두고, wiku add/set 으로 켠 prefix 를 실행할 때 bin/wiku 의 fetch_features 가 캐시에서 받는다
+      features = lib.mapAttrs
+        (f: feat: feat // {
+          requires = map
+            (r: if enabled f feat then "${r}" else builtins.unsafeDiscardStringContext "${r}")
+            (feat.requires or [ ]);
+        })
+        (v.features or { });
       # "<wayland>-<dxvk>" -> share
       shares = lib.listToAttrs (lib.concatMap
         (w: map (d: lib.nameValuePair (key w d) "${v.share { wayland = w; dxvk = d; }}") bools)

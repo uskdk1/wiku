@@ -32,9 +32,12 @@
   # 패치된 Wine / 모듈 빌드(overrideAttrs)에 추가로 넘길 속성 또는 함수 (o: { ... })
   # 예: Rust staticlib 경로(WINEMIKU_RUST_LIBDIR) 등
 , moduleAttrs ? (_: { })
-  # prefix 마다 켜고 끄는 기능 (변형이 정의). { <이름> = { description; default ? false; on.reg ? .reg; off.reg ? .reg; }; }
+  # prefix 마다 켜고 끄는 기능 (변형이 정의). { <이름> = { description; default ? false; on.reg ? .reg; off.reg ? .reg; requires ? [ ]; }; }
   #   켜면 on.reg 를 적용하고, 끌 때는 그 prefix 에서 켠 적이 있을 때만 off.reg 를 적용한다
   #   (한 번도 켠 적 없는 prefix 의 레지스트리는 건드리지 않는다). prefix 설정: features.<이름> = true/false
+  #   requires: 이 기능을 켠 prefix 에만 필요한 패키지들. 켠 사람만 받는다 (mkWiku.nix 의 wineEntry).
+  #   .reg 는 모두가 받으므로 그 안에 이 패키지의 경로를 적을 때는 builtins.unsafeDiscardStringContext 로
+  #   의존성을 떼어야 한다
 , features ? { }
 }@args:
 let
@@ -204,13 +207,14 @@ let
     } // defaults;
     env = if lib.isFunction env then env { inherit dxvk runtime; } else env;
     version = base.version;
-    # 기능 (prefix 설정 features.<이름>): 설명·기본값·켤 때/끌 때 reg (store 경로 또는 null)
+    # 기능 (prefix 설정 features.<이름>): 설명·기본값·켤 때/끌 때 reg (store 경로 또는 null)·필요한 패키지
     features = lib.mapAttrs
       (_: f: {
         description = f.description or "";
         default = f.default or false;
         on = if f ? on && f.on ? reg then "${f.on.reg}" else null;
         off = if f ? off && f.off ? reg then "${f.off.reg}" else null;
+        requires = f.requires or [ ];
       })
       features;
     # { wayland, dxvk } -> prefix 데이터. 이 변형의 pkgs 로 만든다 (CI 캐시와 같은 경로)

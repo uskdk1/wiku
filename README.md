@@ -148,9 +148,14 @@ wiku.lib.mkWine {
   env = { dxvk, runtime }: { MY_VAR = "${dxvk.x64}"; };     # 실행 시 export (attrs 도 됨)
   defaults = { locale = "ko_KR.UTF-8"; wayland = true; dxvk = true; };
   # prefix 마다 켜고 끄는 기능. 켜면 on.reg, 켠 적이 있는 prefix 를 끄면 off.reg (prefix.reg 다음, wiku 토글 전)
-  features.webview = { description = "가짜 WebView2 런타임"; default = false; on.reg = ./webview-on.reg; off.reg = ./webview-off.reg; };
+  features.webview = { description = "가짜 WebView2 런타임"; default = false; on.reg = ./webview-on.reg; off.reg = ./webview-off.reg;
+    requires = [ webviewRuntime ]; };                       # 켠 prefix 에만 필요한 패키지 (아래)
 }
 ```
+
+`requires`의 패키지는 기능을 켠 사람만 받는다. home.nix에서 켠 prefix가 있으면 wiku 패키지가 의존하고,
+`wiku add`/`set`으로 켠 prefix는 처음 실행할 때 바이너리 캐시에서 받아 `~/.local/state/wiku/gcroots/`에 링크를 둔다 (GC 보호).
+`.reg`는 모두가 받으니, 그 안에 이 패키지의 경로를 적을 때는 `builtins.unsafeDiscardStringContext`로 의존성을 뗀다.
 
 결과는 그대로 실행할 수 있는 wiku 패키지(prefix `<name>` 하나)이고 `passthru`에 다음이 있다.
 
