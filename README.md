@@ -163,10 +163,11 @@ wiku.lib.mkWine {
 |---|---|
 | `wiku` | 변형 정보 (HM 모듈이 읽는다) |
 | `wine-full` | 패치된 Wine 전체 (약 1시간, 확인용) |
-| `modules` | 패치가 건드리는 모듈만 빌드한 결과. `diff --git a/` 경로에서 `dlls/<이름>`, `programs/<이름>`, `server`를 뽑는다 |
+| `modules` | 패치가 건드리는 모듈만 빌드한 결과. `diff --git a/` 경로에서 `dlls/<이름>`, `programs/<이름>`, `server`를 뽑는다. `<모듈>/unix/`만 고친 모듈은 `.so`만 빌드한다. 컴파일(`modules.build`)과 배치를 나눠서, 배치 규칙만 고치면 다시 컴파일하지 않는다 |
 | `runtime` | 실행용 Wine: base의 심볼릭 링크 복제본 + `modules` 덮어쓰기 (컴파일 없음) |
 | `dxvk` | (패치된) DXVK. `x64/`, `x32/` |
 | `config`, `path` | 실행기가 쓰는 설정 JSON과 PATH (패치셋 개발 셸용) |
+| `devSetup` | 패치셋 개발 환경을 만드는 스크립트 (`devSetup <저장소 루트>`): 고칠 수 있는 `runtime/`, 개발용 실행기 `.cache/wiku-dev`, `.gcroots/` |
 
 runtime을 이렇게 만드는 이유: Wine은 `ntdll.so`의 실제 위치 기준으로 내장 DLL을 찾고 `WINEDLLPATH`로는 덮어쓸 수 없다.
 그래서 실행파일과 `ntdll.so`만 복사하고, store 경로를 박은 `bin/wine` 래퍼는 `scripts/rewrap.py`로 다시 만든다.

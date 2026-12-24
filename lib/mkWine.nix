@@ -7,6 +7,7 @@
 #   passthru.wiku       변형 정보 (HM 모듈 / mkWiku 가 읽는다)
 #   passthru.wine-full  패치된 Wine 전체 (약 1시간, 확인용)
 #   passthru.modules    패치가 건드리는 모듈만 빌드한 결과 (patches 가 없으면 null)
+#   passthru.devSetup   패치셋 저장소의 개발 환경(고칠 수 있는 runtime 등)을 만드는 스크립트
 #   passthru.dxvk       (패치된) DXVK, x64/ x32/ 에 DLL (passthru x64, x32 = 실제 경로)
 { lib, mkWiku }:
 { pkgs
@@ -51,56 +52,87 @@ let
       patches = (o.patches or [ ]) ++ patches;
     } // extraModuleAttrs o));
 
-  # 패치가 건드리는 모듈: "diff --git a/<경로>" 에서 dlls/<이름>, programs/<이름>, server
-  patchedModules = lib.unique (lib.concatMap
+  # 패치가 건드리는 파일들 ("diff --git a/<경로> b/<경로>")
+  patchedFiles = lib.concatMap
     (p: lib.concatMap
       (l:
-        let m = builtins.match "diff --git a/((dlls|programs)/[^/]+|server)/.*" l;
+        let m = builtins.match "diff --git a/([^ ]+) b/.*" l;
         in lib.optional (m != null) (builtins.head m))
       (lib.splitString "\n" (builtins.readFile p)))
-    patches);
+    patches;
+  # 그 파일들이 든 모듈: dlls/<이름>, programs/<이름>, server
+  patchedModules = lib.unique (lib.concatMap
+    (f:
+      let m = builtins.match "((dlls|programs)/[^/]+|server)/.*" f;
+      in lib.optional (m != null) (builtins.head m))
+    patchedFiles);
+  # <모듈>/unix/ 만 고친 모듈은 .so 만 빌드하고 DLL 은 바탕 Wine 의 것을 쓴다
+  # (ntdll.dll 하나에 symcrypt·musl 까지 딸려 와서 오래 걸린다)
+  unixOnly = d: lib.all (lib.hasPrefix "${d}/unix/") (lib.filter (lib.hasPrefix "${d}/") patchedFiles);
 
-  # 패치된 모듈만 빌드 (같은 소스·패치·configure 에서 make <모듈>/all 만. 몇 분)
+  # 1단계, 컴파일: 같은 소스·패치·configure 에서 패치된 모듈만 make (몇 분).
+  # 나온 파일을 고르지 않고 $out/lib/wiku-build/<모듈>/ 에 그대로 둔다. 배치 규칙은 2단계(modules)에 있으므로
+  # 그것을 고쳐도 다시 컴파일하지 않는다 (여기 셸 코드는 글자만 고쳐도 모든 변형이 다시 컴파일한다).
+  # lib/ 아래에 두는 것은 fixup 이 lib, bin 등만 strip 하기 때문
+  modulesBuild = wine-full.overrideAttrs (o: {
+    pname = "wine-${name}-modules-build";
+    buildPhase = ''
+      runHook preBuild
+      targets=(${lib.concatMapStringsSep " " (m: "${m}/all") (lib.filter (m: !unixOnly m) patchedModules)})
+      for d in ${toString (lib.filter unixOnly patchedModules)}; do
+        so=$(sed -n "s|^\($d/[^/ :]*\.so\):.*|\1|p" Makefile)
+        targets+=(''${so:-$d/all})
+      done
+      echo "make ''${targets[*]}"
+      make -j$NIX_BUILD_CORES "''${targets[@]}"
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      for d in ${toString patchedModules}; do
+        find "$d" -maxdepth 2 -type f \
+          \( -path "$d/*-windows/*" -o -path "$d/*.so" -o -path server/wineserver \) \
+          ! -name '*.o' ! -name '*.a' ! -name '*.res' \
+          -exec install -D '{}' "$out/lib/wiku-build/{}" \;
+      done
+      runHook postInstall
+    '';
+    postInstall = "";
+    doCheck = false;
+    doInstallCheck = false;
+  });
+
+  # 2단계, 배치 (몇 초): 1단계 결과를 Wine 의 설치 구조로 링크한다.
   # 결과: lib/wine/{x86_64,i386}-windows/*.dll|exe|drv, lib/wine/x86_64-unix/*.so, bin/wineserver
+  # (복사하면 두 벌을 받게 된다: .so 안에 1단계의 store 경로가 들어 있어서 1단계도 늘 함께 받는다)
   modules =
     if patches == [ ] then null
-    else wine-full.overrideAttrs (o: {
-      pname = "wine-${name}-modules";
-      buildPhase = ''
-        runHook preBuild
-        make -j$NIX_BUILD_CORES ${lib.concatMapStringsSep " " (m: "${m}/all") patchedModules}
-        runHook postBuild
-      '';
-      installPhase = ''
-        runHook preInstall
-        for d in ${toString patchedModules}; do
-          if [ "$d" = server ]; then
-            install -Dm755 server/wineserver $out/bin/wineserver; continue
+    else pkgs.runCommand "wine-${name}-modules-${base.version}" { passthru.build = modulesBuild; } ''
+      cd ${modulesBuild}/lib/wiku-build
+      place() { mkdir -p "$(dirname "$out/$2")"; ln -s "$PWD/$1" "$out/$2"; }
+      for d in ${toString patchedModules}; do
+        if [ "$d" = server ]; then
+          place server/wineserver bin/wineserver; continue
+        fi
+        top=''${d%%/*} name=''${d#*/}
+        # 디렉터리 이름이 곧 파일 이름인 모듈(winewayland.drv, msvcrt40.dll 등)이 아니면 .dll/.exe 를 붙인다.
+        # 점이 있다고 파일 이름은 아니다: windows.ui.notifications 같은 WinRT 모듈은 windows.ui.notifications.dll
+        mod=$name
+        if [ ! -f "$d/x86_64-windows/$mod" ] && [ ! -f "$d/i386-windows/$mod" ]; then
+          if [ "$top" = programs ]; then mod=$name.exe; else mod=$name.dll; fi
+        fi
+        so=''${mod%.*}.so n=0
+        for arch in x86_64-windows i386-windows; do
+          if [ -f "$d/$arch/$mod" ]; then
+            place "$d/$arch/$mod" "lib/wine/$arch/$mod"; n=$((n + 1))
           fi
-          top=''${d%%/*} name=''${d#*/}
-          # 디렉터리 이름이 곧 파일 이름인 모듈(winewayland.drv, msvcrt40.dll 등)이 아니면 .dll/.exe 를 붙인다.
-          # 점이 있다고 파일 이름은 아니다: windows.ui.notifications 같은 WinRT 모듈은 windows.ui.notifications.dll
-          mod=$name
-          if [ ! -f "$d/x86_64-windows/$mod" ] && [ ! -f "$d/i386-windows/$mod" ]; then
-            if [ "$top" = programs ]; then mod=$name.exe; else mod=$name.dll; fi
-          fi
-          so=''${mod%.*}.so n=0
-          for arch in x86_64-windows i386-windows; do
-            if [ -f "$d/$arch/$mod" ]; then
-              install -Dm644 "$d/$arch/$mod" "$out/lib/wine/$arch/$mod"; n=$((n + 1))
-            fi
-          done
-          if [ -f "$d/$so" ]; then
-            install -Dm755 "$d/$so" "$out/lib/wine/x86_64-unix/$so"; n=$((n + 1))
-          fi
-          [ $n -gt 0 ] || { echo "$d: 빌드 결과물이 없음" >&2; exit 1; }
         done
-        runHook postInstall
-      '';
-      postInstall = "";
-      doCheck = false;
-      doInstallCheck = false;
-    });
+        if [ -f "$d/$so" ]; then
+          place "$d/$so" "lib/wine/x86_64-unix/$so"; n=$((n + 1))
+        fi
+        [ $n -gt 0 ] || { echo "$d: 빌드 결과물이 없음" >&2; exit 1; }
+      done
+    '';
 
   # D3D8/9/10/11 -> Vulkan. x64/ x32/ 에 DLL
   patchDxvk = d:
@@ -124,19 +156,16 @@ let
       '';
 
   # 실행용 wine: 바탕 wine 의 심볼릭 링크 복제본 + 패치된 모듈 (컴파일 없음).
-  # Wine 은 ntdll.so 의 실제 위치 기준으로 내장 DLL 을 찾고 WINEDLLPATH 로는 덮어쓸 수 없어서
-  # 실행파일과 ntdll.so 는 복사하고, store 경로를 박은 bin/wine 래퍼는 rewrap.py 로 다시 만든다.
+  # 실행파일·ntdll.so 를 복사하는 이유는 scripts/overlay.sh.
+  # store 경로를 박은 bin/wine 래퍼는 rewrap.py 로 다시 만든다.
   # .wiku-wine: 이 runtime 의 Wine 빌드 (바뀌면 wiku 가 prefix 를 wineboot -u 로 갱신)
   runtime = pkgs.runCommand "wine-${name}-runtime"
     { nativeBuildInputs = [ pkgs.python3 ]; passthru = { inherit (base) version; }; } ''
-    cp -rs ${base}/. $out && chmod -R u+w $out
-    for f in bin/wine bin/.wine lib/wine/x86_64-unix/{wine,wine-preloader,ntdll.so}; do
-      [ -e ${base}/$f ] || continue
-      rm -f $out/$f; cp -L ${base}/$f $out/$f
-    done
+    . ${../scripts/overlay.sh}
+    wiku_overlay ${base} $out
     python3 -I ${../scripts/rewrap.py} ${base} $out
     ${lib.optionalString (modules != null) ''
-      (cd ${modules} && find . -type f) | while read -r f; do
+      (cd ${modules} && find -L . -type f) | while read -r f; do
         rm -f $out/$f; install -Dm755 ${modules}/$f $out/$f
       done
     ''}
@@ -220,12 +249,25 @@ let
     # { wayland, dxvk } -> prefix 데이터. 이 변형의 pkgs 로 만든다 (CI 캐시와 같은 경로)
     inherit share;
   };
+
+  # 패치셋 저장소의 개발 환경 만들기: devSetup <저장소 루트> (scripts/dev-setup.sh)
+  devSetup = pkgs.writeShellScript "wiku-dev-setup" ''
+    NAME=${lib.escapeShellArg name}
+    RUNTIME=${runtime}
+    WIKU=${package}
+    CONFIG=${package.config}
+    WIKU_PATH=${package.path}
+    OVERLAY=${../scripts/overlay.sh}
+    . ${../scripts/dev-setup.sh}
+  '';
+
+  package = mkWiku {
+    inherit pkgs;
+    name = "wiku-${name}";
+    wines.${name} = variant;
+    prefixes.${name}.wine = name;
+    default = name;
+    passthru = { wiku = variant; inherit wine-full modules dxvk runtime devSetup; };
+  };
 in
-mkWiku {
-  inherit pkgs;
-  name = "wiku-${name}";
-  wines.${name} = variant;
-  prefixes.${name}.wine = name;
-  default = name;
-  passthru = { wiku = variant; inherit wine-full modules dxvk runtime; };
-}
+package
