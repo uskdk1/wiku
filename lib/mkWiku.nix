@@ -106,6 +106,7 @@ let
     coreutils findutils gnugrep gnused gawk procps util-linux diffutils jq
     desktop-file-utils shared-mime-info
     bubblewrap passt pipewire # 샌드박스 (pipewire: 샌드박스용 pipewire-pulse)
+    inotify-tools breakpad # 크래시 기록 (bin/wiku-crash)
   ] ++ [ wlSecctx sbExec ]);
 
   config = pkgs.writeText "wiku-config.json" (builtins.toJSON {
@@ -125,7 +126,9 @@ pkgs.runCommand name
 } ''
   install -Dm755 ${../bin/wiku} $out/libexec/wiku
   install -m644 ${../bin/sandbox.sh} $out/libexec/sandbox.sh
-  patchShebangs $out/libexec/wiku
+  install -m755 ${../bin/wiku-crash} $out/libexec/wiku-crash
+  patchShebangs $out/libexec/wiku $out/libexec/wiku-crash
+  makeWrapper $out/libexec/wiku-crash $out/bin/wiku-crash --prefix PATH : ${path}
   makeWrapper $out/libexec/wiku $out/bin/wiku \
     --prefix PATH : ${path} \
     --set WIKU_CONFIG ${config} \

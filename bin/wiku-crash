@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# wiku-crash: wiku 로 띄운 프로그램이 죽었을 때 남은 기록을 모으고 보여 준다. 어떤 프로그램인지는 가리지 않는다.
+#
+#   wiku-crash                    모아 둔 크래시 목록
+#   wiku-crash show [폴더]        원인 (백트레이스, 덤프, 치명적 예외). 폴더를 안 주면 가장 최근 것
+#   wiku-crash save <prefix>      지금 바로 모으기 (방금 죽었는데 목록에 없을 때)
+#
+# 모으는 곳: ${WIKU_CRASH_DIR:-$XDG_STATE_HOME/wiku/crashes}/<prefix>/<시각>/, 최근 WIKU_CRASH_KEEP(기본 10)개.
+# 덤프에는 프로그램이 쓰던 메모리(대화 내용 등)가 들어 있을 수 있다. 남에게 줄 때 조심할 것.
+#
+# bin/wiku 가 앱을 띄울 때 prefix 마다 하나씩 `--watch <이름> <prefix 경로>` 를 띄우고, 이것은 그 prefix 의
+# wineserver 가 끝나면 끝난다. 크래시가 남기는 흔적은 프로그램마다 달라서 네 곳을 본다:
+#   1. Wine 로그       "Unhandled ..." 같은 치명적 메시지 (WIKU_LOG)
+#   2. Wine 디버거     처리기가 없는 프로그램이 죽으면 백트레이스를 %TEMP%\wiku-crash-*.txt 에 쓴다
+#                      (bin/wiku 의 crash_reg 가 정하는 AeDebug)
+#   3. 덤프 파일       크래시를 스스로 처리하는 프로그램(Sentry, Crashpad, Breakpad ...)이 쓰는 것. 곧 지우는
+#                      일이 많아서 생기는 순간 하드링크를 건다: 이름이 지워지거나 아직 쓰는 중이어도 내용이 남는다
+#   4. 리눅스 코어덤프 Wine 의 .so 나 wineserver 가 죽은 것 (systemd-coredump)
+# pipefail 은 쓰지 않는다: `... | grep -q` 에서 grep 이 먼저 끝나면 앞 명령이 SIGPIPE 로 실패해 "없음" 이 된다
+set -u
+umask 077
+ROOT="${WIKU_CRASH_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/wiku/crashes}"
+LOGROOT="${WIKU_LOG_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/wiku/logs}"
+KEEP="${WIKU_CRASH_KEEP:-10}"
+SETTLE="${WIKU_CRASH_SETTLE:-15}"     # 신호를 보고 나서 모으기까지 (덤프를 다 쓰고, 뒤따르는 파일이 생길 시간)
+LOG_MAX="${WIKU_LOG_MAX:-67108864}"   # 로그 하나의 최대 크기. 넘으면 앞을 버리고 1/4 만 남긴다
+
+# 로그에서 크래시로 보는 줄
+FATAL='^wine: Unhandled |err:seh:.*(Unhandled exception|kernel stack overflow|not in stack limits)|[Aa]ssertion .*failed|assertion failure exception|Failed to read events from the compositor'
+# 죽음으로 이어지는 예외 코드 (+seh 로그)
+CODES='c0000005|c000001d|c00000fd|c0000094|c0000374|c0000409'
+UNHANDLED='처리되지 않은 예외 (Wine 디버거)'
+# 이름으로 거르는 파일 (inotifywait --includei). drive_c 안의 경로 어디든 crash 가 들어가면 후보
+FILES='(\.(dmp|mdmp|envelope)$|crash|/\.sentry|/wdb[^/]*\.tmp$)'
+
+say() { echo "wiku-crash: $*" >&2; }
+bundles() { find "$ROOT" -mindepth 2 -maxdepth 2 -type d -name '2*' -printf '%f\t%p\n' 2>/dev/null | sort | cut -f2-; }
+# 제어 문자를 뺀다: 로그·파일 이름은 앱이 정한 내용이라 터미널을 건드릴 수 있다
+clean() { tr -d '\000-\010\013-\037\177'; }
+
+# ---------------------------------------------------------------- 보기
+
+cmd_list() {
+    local d
+    [ -n "$(bundles)" ] || { echo "모아 둔 크래시 없음 ($ROOT)"; return 0; }
+    bundles | while IFS= read -r d; do
+        echo "$d"
+        sed -n 's/^원인: /    /p' "$d/info.txt" 2>/dev/null | cut -c1-160 | clean
+    done
+}
+
+cmd_show() {
+    local dir="${1:-$(bundles | tail -n 1)}" f off tmp found=0
+    [ -n "$dir" ] && [ -d "$dir" ] || { echo "크래시 기록이 없음 ($ROOT)" >&2; return 1; }
+    echo "$dir"
+    clean < "$dir/info.txt"
+    for f in "$dir"/files/*wiku-crash-*.txt "$dir"/files/*wdb*.tmp; do
+        [ -s "$f" ] || continue
+        found=1
+        echo; echo "== Wine 디버거의 백트레이스"
+        sed '/^Threads:/,/^System information:/d' "$f" | clean | head -n 90
+    done
+    tmp=$(mktemp -d) || return 1
+    for f in "$dir"/files/*; do
+        [ -f "$f" ] || continue
+        case "$f" in *wiku-crash-*.txt | *wdb*.tmp) continue ;; esac
+        # 미니덤프는 그대로이거나 다른 파일(Sentry envelope 등) 안에 들어 있다: 'MDMP' + 버전(0xa793)으로 찾는다
+        off=$(LC_ALL=C grep -aboP -m 1 'MDMP\x93\xa7' "$f" | head -n 1 | cut -d: -f1)
+        echo; echo "== ${f##*/}" | clean
+        if [ -n "$off" ]; then
+            found=1
+            tail -c "+$((off + 1))" "$f" > "$tmp/crash.dmp"
+            minidump_stackwalk "$tmp/crash.dmp" > "$tmp/stack.txt" 2>/dev/null || echo "(끝까지 읽지 못함)"
+            awk '/^Thread [0-9]+/ { crashed = /crashed/ } /^Loaded modules/ { crashed = 0 }
+                 /^(OS|CPU|Crash|Process|Assertion)/ || crashed' "$tmp/stack.txt" |
+                grep -vE '^ +([re][a-z0-9]+ = |Found by)' | clean | head -n 60
+        elif LC_ALL=C grep -qI . "$f"; then
+            found=1
+            head -n 60 "$f" | cut -c1-300 | clean
+        else
+            echo "(읽을 줄 모르는 형식, $(stat -c %s "$f") 바이트)"
+        fi
+    done
+    rm -rf -- "$tmp"
+    if [ -s "$dir/coredump.txt" ]; then
+        found=1
+        echo; echo "== 리눅스 코어덤프"; clean < "$dir/coredump.txt" | head -n 80
+    fi
+    if [ -f "$dir/wine.log" ]; then
+        echo; echo "== Wine 로그의 치명적 메시지 (마지막 15개)"
+        grep -aE "$FATAL|code=($CODES)|to unimplemented function" "$dir/wine.log" | tail -n 15 | cut -c1-240 | clean
+    fi
+    [ "$found" = 1 ] || { echo; echo "백트레이스와 덤프가 없음. $dir/wine.log 의 끝부분을 볼 것"; }
+    return 0
+}
+
+# ---------------------------------------------------------------- 모으기
+
+# 이 prefix 의 wineserver (호스트에서 본 pid. 샌드박스 안의 것도 같은 경로의 WINEPREFIX 로 뜬다)
+servers() {
+    local pid
+    for pid in $(pgrep -x wineserver); do
+        tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF "WINEPREFIX=$PREFIX" && echo "$pid"
+    done
+}
+
+# 최근 2분 동안 이 prefix 에서 난 리눅스 코어덤프 (Wine 이 아닌 앱의 것은 뺀다)
+coredumps() {
+    local pid
+    command -v journalctl >/dev/null && command -v coredumpctl >/dev/null || return 0
+    journalctl -q --since "-2 min" -o cat --output-fields=COREDUMP_PID COREDUMP_UID="$UID" 2>/dev/null | sort -u |
+        while IFS= read -r pid; do
+            [[ "$pid" =~ ^[0-9]+$ ]] || continue
+            journalctl -q --since "-2 min" --all -o cat --output-fields=COREDUMP_ENVIRON COREDUMP_PID="$pid" 2>/dev/null |
+                sed 's/^COREDUMP_ENVIRON=//' | tr '\0' '\n' | grep -qxF "WINEPREFIX=$PREFIX" || continue
+            coredumpctl --no-pager --since "-2 min" info "$pid" 2>/dev/null
+        done
+}
+
+# 기록 하나 만들기: bundle <원인> [로그 파일]
+bundle() {
+    local why="$1" log="${2:-}" dir f base sig other n=0
+    [ -n "$log" ] || log=$(find "$LOGS" -type f -name '*.log' -mmin -10 -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-)
+    # 디버거 출력이 먼저 신호를 보냈어도 원인은 로그의 줄로 (같은 원인인지 비교하게)
+    if [ "$why" = "$UNHANDLED" ] && [ -n "$log" ]; then
+        f=$(grep -a '^wine: Unhandled ' "$log" | tail -n 1 | cut -c1-300 | clean); why="${f:-$why}"
+    fi
+    # 스스로 덤프를 쓴 프로그램이면 죽은 곳은 로그(+seh)에만 있다
+    case "$why" in "덤프 파일"* | "크래시 기록"*)
+        f=$([ -n "$log" ] && grep -aoE "code=($CODES) .*addr=[0-9A-Fa-f]+" "$log" | tail -n 1 | clean)
+        [ -n "$f" ] && why+=" / $f" ;;
+    esac
+    sig=$(sed 's/ (thread [0-9a-f]*)//; s/^[0-9.]*:*\([0-9a-f]*:\)*//' <<<"$why")
+    # 죽은 곳을 모르면 같은 원인인지도 모른다
+    case "$why" in *addr*) ;; *) sig="" ;; esac
+    dir="$OUT/$(date +%Y%m%d-%H%M%S)"
+    while [ -e "$dir" ]; do sleep 1; dir="$OUT/$(date +%Y%m%d-%H%M%S)"; done
+    mkdir -p "$dir/files" || return 1
+    for f in "$IN"/*; do
+        [ -f "$f" ] || continue
+        base="${f##*/}"
+        # 같은 파일을 두 번 잡은 것과 빈 파일은 버린다. 디버거 출력만은 빈 채로도 둔다:
+        # 크래시 창이 떠 있는 동안은 비어 있고, 창을 닫으면 이 링크로 내용이 들어온다
+        if find "$dir/files" -samefile "$f" 2>/dev/null | grep -q .; then rm -f -- "$f"; continue; fi
+        case "$base" in *wiku-crash-*.txt) ;; *) [ -s "$f" ] || { rm -f -- "$f"; continue; } ;; esac
+        mv -- "$f" "$dir/files/"; n=$((n + 1))
+    done
+    if [ -n "$log" ] && [ -f "$log" ]; then
+        { head -n 3 "$log"; tail -c 16M "$log"; } > "$dir/wine.log"
+    fi
+    coredumps > "$dir/coredump.txt"
+    [ -s "$dir/coredump.txt" ] || rm -f "$dir/coredump.txt"
+    command -v journalctl >/dev/null && journalctl -q --since "-3 min" --no-pager > "$dir/journal.txt" 2>/dev/null
+    {
+        echo "원인: $why"
+        echo "시각: $(date '+%F %T')"
+        echo "prefix: $NAME ($PREFIX)"
+        for f in $(servers); do echo "Wine: $(readlink "/proc/$f/exe")"; done
+        echo "로그: ${log:-최근 10분 안에 쓰인 것 없음}"
+        [ -n "$log" ] && sed -n '1s/^# /실행: /p;2s/^# /        /p' "$log"
+        echo "잡은 파일: $n 개"
+    } > "$dir/info.txt"
+    echo "$sig" > "$dir/.sig"
+    echo "$(date '+%F %T') 모음: $dir ($why)"
+    # 켤 때마다 똑같이 죽는 것이 다른 기록을 밀어내지 않게 같은 원인은 둘만
+    n=0
+    [ -n "$sig" ] &&     find "$OUT" -mindepth 1 -maxdepth 1 -type d -name '2*' | sort -r | while IFS= read -r other; do
+        [ "$(cat "$other/.sig" 2>/dev/null)" = "$sig" ] || continue
+        n=$((n + 1)); [ $n -le 2 ] || rm -rf -- "$other"
+    done
+    find "$OUT" -mindepth 1 -maxdepth 1 -type d -name '2*' | sort | head -n "-$KEEP" | while IFS= read -r other; do
+        rm -rf -- "$other"
+    done
+}
+
+# 신호가 왔다: SETTLE 초 뒤에 한 번 모은다. 그 사이에 온 신호는 같은 크래시로 보고 합친다
+signal() {
+    (
+        exec 8>"$IN.lock"
+        flock -n 8 || exit 0
+        sleep "$SETTLE"
+        bundle "$@"
+    ) &
+}
+
+grab() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    N=$((N + 1))
+    # 앱이 파일을 끝없이 만들어도 다 잡지 않게
+    [ $((N % 50)) = 0 ] && [ "$(find "$IN" -type f | wc -l)" -gt 500 ] && return 0
+    ln -P -- "$1" "$IN/$EPOCHSECONDS-$BASHPID-$N-${1##*/}" 2>/dev/null
+}
+
+# 덤프 파일 지켜보기
+watch_files() {
+    local ev path name
+    N=0
+    while [ ! -d "$PREFIX/drive_c" ]; do sleep 1; done
+    while :; do
+        while IFS= read -r -d '' ev && IFS= read -r -d '' path; do
+            path="$PREFIX/drive_c/${path#./}"
+            name="${path##*/}"; name="${name,,}"
+            case "$ev" in
+                *ISDIR*)
+                    # 새 폴더에는 감시가 걸리기 전에 파일이 생길 수 있어 직접 훑는다
+                    while IFS= read -r -d '' path; do
+                        grab "$path"
+                        case "${path,,}" in *.dmp | *.mdmp) signal "덤프 파일: ${path#"$PREFIX/"}" ;; esac
+                    done < <(find "$path" -xdev -type f -size -200M -print0 2>/dev/null)
+                    continue ;;
+            esac
+            # 처리기에 딸린 프로그램·잠금 파일은 크래시의 흔적이 아니다
+            case "$name" in *.exe | *.dll | *.lock | *.pma) continue ;; esac
+            # 디버거 출력: 닫혔을 때 신호 (생길 때는 아직 비어 있다). 원본은 치운다
+            case "$ev:$name" in
+                CLOSE_WRITE*:wiku-crash-*.txt)
+                    # 크래시 창을 늦게 닫았으면 이미 모은 기록 안의 링크로 내용이 들어갔다
+                    if ! find "$OUT" -path '*/files/*' -samefile "$path" 2>/dev/null | grep -q .; then
+                        grab "$path"; signal "$UNHANDLED"
+                    fi
+                    rm -f -- "$path"; continue ;;
+            esac
+            grab "$path"
+            case "$ev:$name" in
+                *:*.dmp | *:*.mdmp | *:last_crash) signal "덤프 파일: ${path#"$PREFIX/"}" ;;
+                CREATE*:*crash*.log | CREATE*:*crash*.txt | MOVED_TO*:*crash*.log | MOVED_TO*:*crash*.txt)
+                    case "$name" in wiku-crash-*) ;; *) signal "크래시 기록 파일: ${path#"$PREFIX/"}" ;; esac ;;
+            esac
+            find "$IN" -type f -cmin +10 -delete 2>/dev/null
+        done < <(cd "$PREFIX/drive_c" && exec inotifywait -q -m -r -t 21600 --includei "$FILES" -e create -e moved_to -e close_write \
+            --no-newline --format '%e%0%w%f%0' . 2>/dev/null)
+        sleep 1
+    done
+}
+
+# 로그 지켜보기: 쓰는 동안에만 깨어나서 새로 늘어난 부분만 읽는다. 너무 커지면 줄인다
+watch_logs() {
+    local f size line; local -A seen=()
+    mkdir -p "$LOGS"
+    for f in "$LOGS"/*.log; do [ -f "$f" ] && seen[$f]=$(stat -c %s "$f"); done
+    # 막 띄운 실행의 로그는 처음부터 읽는다
+    while IFS= read -r f; do seen[$f]=0; done < <(find "$LOGS" -name '*.log' -newermt "-10 seconds" 2>/dev/null)
+    while :; do
+        for f in "$LOGS"/*.log; do
+            # 샌드박스의 앱도 이 폴더에 쓸 수 있다: 심어 둔 링크를 따라가 다른 파일을 읽거나 비우지 않게
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            size=$(stat -c %s "$f" 2>/dev/null) || continue
+            [ "$size" -ge "${seen[$f]:-0}" ] || seen[$f]=0
+            [ "$size" -gt "${seen[$f]:-0}" ] || continue
+            line=$(tail -c "+$((${seen[$f]:-0} + 1))" "$f" | grep -aE -m 1 "$FATAL" | cut -c1-300 | clean)
+            seen[$f]=$size
+            [ -n "$line" ] && signal "$line" "$f"
+            if [ "$size" -gt "$LOG_MAX" ]; then
+                # Wine 은 덧붙이기(>>)로 열어 두므로 같은 파일을 비우고 다시 채워도 이어서 쓴다
+                { head -n 3 "$f"; echo "# (wiku-crash 가 앞부분을 버림: $LOG_MAX 바이트를 넘음)"; tail -c "$((LOG_MAX / 4))" "$f"; } > "$IN.trim"
+                dd if="$IN.trim" of="$f" oflag=nofollow,append status=none; rm -f "$IN.trim"
+                seen[$f]=$(stat -c %s "$f")
+            fi
+        done
+        inotifywait -qq -t 600 -e modify -e create "$LOGS" 2>/dev/null
+        sleep 3
+    done
+}
+
+# 코어덤프는 journal 에만 남으므로 새 파일이 생길 때 확인한다
+watch_cores() {
+    local dir=/var/lib/systemd/coredump f why
+    [ -d "$dir" ] && [ -r "$dir" ] || return 0
+    while IFS= read -r f; do
+        case "$f" in core.*) ;; *) continue ;; esac
+        sleep 2
+        why=$(coredumps | sed -n 's/^ *PID: [0-9]* *//p;s/^ *Signal: //p' | tail -n 2 | paste -sd' ')
+        [ -n "$why" ] && signal "코어덤프: $why"
+    done < <(exec inotifywait -q -m -e create -e moved_to --format '%f' "$dir" 2>/dev/null)
+}
+
+setup() {
+    NAME="$1" PREFIX="${2%/}"
+    OUT="$ROOT/$NAME" LOGS="$LOGROOT/$NAME"
+    IN="$OUT/.incoming-$(printf '%s' "$PREFIX" | sha256sum | cut -c1-8)"
+    mkdir -p "$IN"
+}
+
+cmd_watch() {
+    local lock ws old="" quiet=0 limit=600 watcher files
+    setup "$1" "$2" || exit 1
+    # prefix 마다 하나
+    exec {lock}>"$IN.watch"
+    flock -n "$lock" || exit 0
+    exec </dev/null >"$OUT/.watch.log" 2>&1
+    echo "$PREFIX" > "$OUT/.prefix"
+    stop() { trap '' TERM; kill -TERM -- "-$$" 2>/dev/null; }
+    trap stop EXIT
+    trap 'exit 0' TERM INT HUP
+    watch_logs {lock}>&- &
+    watch_cores {lock}>&- &
+    watch_files {lock}>&- & watcher=$!
+    # wineserver 가 없는 채로 limit 초가 지나면 끝낸다 (처음에는 prefix 를 만드는 시간까지 넉넉히)
+    while [ $quiet -lt $limit ]; do
+        ws=$(servers | head -n 1)
+        if [ -z "$ws" ]; then sleep 1; quiet=$((quiet + 1)); continue; fi
+        # wineserver 가 바뀌었으면 prefix 를 새로 만들었을 수도 있다: 폴더 감시를 다시 건다
+        if [ -n "$old" ] && [ "$old" != "$ws" ]; then
+            # 켜자마자 죽는 앱을 놓치지 않게 새 감시가 자리 잡은 뒤에 옛것을 끈다 (둘 다 잡은 파일은 bundle 이 거른다)
+            files=$watcher
+            watch_files {lock}>&- & watcher=$!
+            ( sleep 5; pkill -P "$files"; kill "$files" ) {lock}>&- 2>/dev/null &
+        fi
+        old=$ws
+        tail --pid="$ws" -f /dev/null {lock}>&-
+        quiet=0 limit=$((SETTLE + 15))
+    done
+    echo "$(date '+%F %T') 끝: wineserver 없음"
+    # 모으는 중인 것이 있으면 기다린다
+    flock -w 60 "$IN.lock" true
+    find "$IN" -type f -delete 2>/dev/null
+}
+
+case "${1:-}" in
+    "" | list) cmd_list ;;
+    show) cmd_show "${2:-}" ;;
+    save)
+        [ -n "${2:-}" ] || { say "사용법: wiku-crash save <prefix>"; exit 1; }
+        PREFIX=$(cat "$ROOT/$2/.prefix" 2>/dev/null) || { say "'$2' 를 wiku 로 띄운 적이 없음"; exit 1; }
+        setup "$2" "$PREFIX"
+        while IFS= read -r -d '' f; do N=0 grab "$f"; done < <(find "$PREFIX/drive_c" -xdev -type f -mmin -10 -size -200M \
+            \( -iname '*.dmp' -o -iname '*.mdmp' -o -iname '*crash*.txt' -o -iname '*crash*.log' \) -print0 2>/dev/null)
+        bundle "직접 모음 (wiku-crash save)" ;;
+    --watch) cmd_watch "$2" "$3" ;;
+    *) sed -n '2,/^[^#]/{/^#/{s/^# \{0,1\}//;p}}' "$0" >&2; exit 1 ;;
+esac

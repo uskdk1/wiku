@@ -20,7 +20,11 @@ wiku kakao --kill                # 이 prefix 의 Wine 프로세스 전부 종�
 wiku kakao --menus               # 앱 메뉴 다시 만들기 (보통은 실행이 끝날 때 알아서)
 wiku --kill-all                  # 설정된 Wine 들로 뜬 모든 prefix 종료
 WIKU_LANG=ja_JP.UTF-8 wiku ...   # 이번만 로캘 바꾸기
-WIKU_LOG=1 wiku ...              # Wine 로그를 파일로 (아래 표). 변형·prefix env 에 넣으면 늘 켜진다
+WIKU_LOG=0 wiku ...              # 이번만 Wine 로그를 남기지 않기 (아래 표). 변형·prefix env 에 넣으면 늘 꺼진다
+
+wiku-crash                       # 프로그램이 죽었을 때 모아 둔 기록 목록 (아래 "크래시 기록")
+wiku-crash show [폴더]           # 죽은 원인: 백트레이스, 덤프, 치명적 예외
+wiku-crash save <prefix>         # 지금 바로 모으기 (방금 죽었는데 목록에 없을 때)
 
 wiku list                        # prefix 목록 (* 기본, home/user, ! 설정에 없는 데이터)
 wiku wines                       # 변형 목록 (버전, 기본값, 쓰는 prefix)
@@ -35,7 +39,8 @@ wiku rm game [-y]                # prefix 데이터·메뉴 항목 삭제 (add �
 | `$XDG_DATA_HOME/applications/wiku/<이름>/` | 이 prefix의 앱 메뉴 (`카카오톡 (kakao)`) |
 | `$XDG_CACHE_HOME/wiku/templates/<key>` | 깨끗한 prefix 템플릿. Wine+설정이 같은 prefix끼리 공유, 안 쓰는 것은 자동 삭제 |
 | `$XDG_CONFIG_HOME/wiku/prefixes.json` | `wiku add/set`으로 만든 prefix |
-| `$XDG_STATE_HOME/wiku/logs/<이름>/` | `WIKU_LOG=1`일 때 실행마다 남기는 Wine 로그 (`<시각>-<pid>.log`, 최근 `WIKU_LOG_KEEP`=10개). Wine 메시지에 시각을 붙이고(`WINEDEBUG=+timestamp`), `DXVK_LOG_LEVEL`을 정하지 않았으면 `warn`. 위치는 `WIKU_LOG_DIR`로 바꿀 수 있다 |
+| `$XDG_STATE_HOME/wiku/logs/<이름>/` | 실행마다 남기는 Wine 로그 (`<시각>-<pid>.log`, 최근 `WIKU_LOG_KEEP`=10개, `WIKU_LOG=0`이면 끔). Wine 메시지에 시각·프로세스·예외를 남기고(`WINEDEBUG=+timestamp,+pid,+seh`, 따로 정한 `WINEDEBUG`가 이긴다), `DXVK_LOG_LEVEL`을 정하지 않았으면 `warn`. 위치는 `WIKU_LOG_DIR`로 바꿀 수 있다 |
+| `$XDG_STATE_HOME/wiku/crashes/<이름>/` | 크래시 기록 (`<시각>/`, 최근 `WIKU_CRASH_KEEP`=10개). 위치는 `WIKU_CRASH_DIR`로 바꿀 수 있다 |
 
 (XDG 변수가 없으면 `~/.local/share`, `~/.cache`, `~/.config`, `~/.local/state`)
 
@@ -97,6 +102,23 @@ wiku set game --sandbox on --wayland on --net off --share ~/Games/installers:ro
 - 설정을 바꾸면 다음 샌드박스부터 적용된다 (실행 중이면 `--kill` 후에).
 - 커널은 호스트와 같이 쓴다. 악성코드를 일부러 돌릴 때는 VM을 쓸 것.
 - 믿지 못할 것을 돌린 prefix는 격리를 끄기 전에 `--reset` 먼저.
+
+### 크래시 기록
+
+앱을 띄우면 prefix마다 감시(`wiku-crash --watch`)가 하나 같이 돌다가 그 prefix의 Wine이 끝나면 끝난다. 어떤 프로그램인지는 가리지 않는다.
+죽은 흔적을 보면 덤프·Wine 로그·journal을 `crashes/<이름>/<시각>/`에 묶는다.
+
+| 어떻게 죽나 | 남는 것 |
+|---|---|
+| 처리기가 없는 프로그램의 예외 | Wine 디버거의 백트레이스. 레지스트리 `AeDebug`로 출력을 파일에 받는다 (기본값은 GUI 프로그램이면 버려진다) |
+| 스스로 처리하는 프로그램 (Sentry, Crashpad, Breakpad …) | `*.dmp`, `*.mdmp`, 이름에 `crash`가 든 파일. 곧 지우는 일이 많아 생기는 순간 하드링크로 잡는다 |
+| Wine의 `.so`나 wineserver가 죽음 | 리눅스 코어덤프의 스택 (systemd-coredump가 있을 때) |
+| 스스로 처리하고 덤프도 안 남김 | 자동으로 모으지 못한다. Wine 로그에 예외가 난 곳(`+seh`)은 있으므로 `wiku-crash save <prefix>` |
+
+- 덤프에는 프로그램이 쓰던 메모리(대화 내용, 토큰 등)가 들어 있을 수 있다. 이 컴퓨터에만 남고, 남에게 줄 때는 조심할 것.
+- 예외 기록(`+seh`)은 예외 하나에 약 40µs·2KB다. 예외를 쏟아내는 프로그램이면 prefix env에 `WINEDEBUG=-seh`.
+- 로그 하나가 `WIKU_LOG_MAX`(64MB)를 넘으면 앞부분을 버린다. 같은 곳에서 죽은 기록은 최근 2개만 둔다.
+- 끄기: `WIKU_CRASH=0`.
 
 ### 앱 메뉴
 

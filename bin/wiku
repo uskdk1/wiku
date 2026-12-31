@@ -11,7 +11,7 @@
 #   wiku kakao --env                 prefix 만 맞추고 실행 환경 출력: eval "$(wiku kakao --env)" && "$WIKU_WINE" app.exe
 #   wiku --kill-all                  설정된 Wine 들로 뜬 모든 prefix 의 프로세스 종료
 #   WIKU_LANG=ja_JP.UTF-8 wiku ...   이번만 로캘 바꾸기
-#   WIKU_LOG=1 wiku ...              Wine 로그를 $XDG_STATE_HOME/wiku/logs/<prefix>/ 에 남기기 (변형 env 로 늘 켤 수 있다)
+#   WIKU_LOG=0 wiku ...              Wine 로그($XDG_STATE_HOME/wiku/logs/<prefix>/)를 이번만 끄기. 크래시 기록은 wiku-crash
 #
 # 관리
 #   wiku list                        prefix 목록 (* = 기본, home = home.nix, user = wiku add)
@@ -46,6 +46,8 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}/wiku"
 TEMPLATES="${WIKU_TEMPLATES:-${XDG_CACHE_HOME:-$HOME/.cache}/wiku/templates}"
 # wiku add/set 으로 켠 기능이 쓰는 패키지의 GC 보호 링크: <prefix 이름>/<store 이름> (fetch_features)
 GCROOTS="${XDG_STATE_HOME:-$HOME/.local/state}/wiku/gcroots"
+# 크래시 기록을 모으는 명령 (bin/wiku-crash)
+CRASH="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/wiku-crash"
 RESERVED="list wines add set rm help"
 DXVK_DLLS="d3d8 d3d9 d3d10core d3d11 dxgi"
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/sandbox.sh"
@@ -319,10 +321,22 @@ sync_override() {
 # 쓰고 있는 Wine 빌드 (store 경로들)
 wine_id() { cat "$RT/.wiku-wine" 2>/dev/null || cat "$RT/.vanilla" 2>/dev/null || readlink -f "$RT"; }
 
+# 처리기가 없는 프로그램이 죽었을 때 Wine 이 부르는 디버거. 기본값(winedbg --auto)은 GUI 프로그램이면 출력이
+# 사라져서 백트레이스가 안 남는다 -> 파일로 받는다 (bin/wiku-crash 가 가져간다). 크래시 창은 그대로 뜬다.
+# (Wine 이 이 문자열을 printf 형식으로 쓰므로 %% 두 번. 32비트 프로그램은 Wow6432Node 쪽을 읽는다)
+crash_reg() {
+    local k
+    echo REGEDIT4
+    for k in 'Software' 'Software\Wow6432Node'; do
+        printf '\n[HKEY_LOCAL_MACHINE\\%s\\Microsoft\\Windows NT\\CurrentVersion\\AeDebug]\n' "$k"
+        printf '%s\n' '"Debugger"="cmd /c winedbg --auto %ld %ld > \"%%TEMP%%\\wiku-crash-%%RANDOM%%.txt\" 2>&1"'
+    done
+}
+
 # Wine 빌드 + prefix 데이터(레지스트리, 폰트, DXVK)가 같으면 같은 prefix 로 본다
 prefix_key() {
     # 기능이 없는 변형은 FEATS 가 비어 예전과 같은 키 (이미 만든 prefix 를 다시 설정하지 않는다)
-    { wine_id; readlink -f "$SHARE" "$SHARE"/*; cat "$SHARE"/*.reg 2>/dev/null; printf '%s' "$FEATS"; } | sha256sum | cut -d' ' -f1
+    { wine_id; readlink -f "$SHARE" "$SHARE"/*; cat "$SHARE"/*.reg 2>/dev/null; crash_reg; printf '%s' "$FEATS"; } | sha256sum | cut -d' ' -f1
 }
 
 # 설정에 있는 어느 prefix 도 쓰지 않는 템플릿 삭제
@@ -428,6 +442,15 @@ watch_menus() {
             sync_menus
         done
     ) </dev/null >/dev/null 2>&1 &
+    disown 2>/dev/null
+    return 0
+}
+
+# 크래시 기록 모으기: prefix 마다 하나, 이 prefix 의 wineserver 가 끝날 때까지 뒤에서 돈다 (WIKU_CRASH=0 이면 안 띄운다).
+# 샌드박스 prefix 도 호스트에서: 안의 앱이 기록을 건드리지 못하게
+watch_crash() {
+    [ "${WIKU_CRASH:-1}" = 1 ] && [ -z "${WIKU_IN_SANDBOX:-}" ] && [ -x "$CRASH" ] || return 0
+    ( sb_close_fds; exec setsid "$CRASH" --watch "$NAME" "$PREFIX" ) </dev/null >/dev/null 2>&1 &
     disown 2>/dev/null
     return 0
 }
@@ -665,6 +688,8 @@ setup_prefix() {
     [ -f "$SHARE/prefix.reg" ] && apply_reg "$SHARE/prefix.reg" prefix.reg
     apply_features
     apply_reg "$SHARE/wiku.reg" wiku.reg
+    crash_reg > "$PREFIX/.wiku-crash.reg.new" && apply_reg "$PREFIX/.wiku-crash.reg.new" crash.reg
+    rm -f "$PREFIX/.wiku-crash.reg.new"
     "$WINESERVER" -w
     prefix_key > "$PREFIX/.wiku-prefix"
 }
@@ -739,8 +764,11 @@ else
 fi
 [ $# -gt 0 ] || { usage; exit 0; }
 
+asked_log="${WIKU_LOG:-}"
 load "$NAME"
 [ -x "$WINE" ] || die "$RT 에 wine 이 없음"
+# 부른 쪽 > 변형·prefix env > 기본(켬)
+export WIKU_LOG="${asked_log:-${WIKU_LOG:-1}}"
 # 앱 메뉴는 설정에 있는 경로의 prefix 만 ($APPS/wiku/<이름>/ 이 이름으로 정해지므로)
 MENUS_OK=0; [ "$PREFIX" = "$(prefix_dir "$NAME")" ] && MENUS_OK=1
 
@@ -756,6 +784,7 @@ LOCALE="${WIKU_LANG:-$LOCALE}"
 if [ -n "${WIKU_IN_SANDBOX:-}" ]; then
     MENUS_OK=0 # 호스트의 앱 메뉴는 건드리지 않는다
 elif [ "$SANDBOX" = true ]; then
+    case "${1:-}" in --*) ;; *) watch_crash ;; esac
     sb_main "$@"
 else
     sb_stop_locked "$(sb_dir)" # 샌드박스를 껐는데 아직 떠 있으면 (wineserver 가 둘이 되지 않게)
@@ -782,6 +811,7 @@ if [ -n "${WIKU_IN_SANDBOX:-}" ]; then
     [ "$1" = --prepare ] && exit 0
 fi
 if [ "$1" = --menus ]; then sync_menus force; exit 0; fi
+watch_crash
 # prefix 만 맞추고 실행 환경을 셸 코드로 출력 (wine 은 부르는 쪽이 직접 실행. 패치셋 개발 셸 등):
 #   eval "$(wiku kakao --env)" && "$WIKU_WINE" app.exe
 if [ "$1" = --env ]; then
@@ -791,9 +821,11 @@ if [ "$1" = --env ]; then
     [ -n "$ENV_SH" ] && printf '%s\n' "$ENV_SH"
     exit 0
 fi
-# 로그: WIKU_LOG=1 (변형/prefix env 나 실행할 때) 이면 Wine 의 stderr 를 실행마다 파일로 남긴다.
+# 로그: Wine 의 stderr 를 실행마다 파일로 남긴다 (WIKU_LOG=0 이면 끔).
 #   ${WIKU_LOG_DIR:-$XDG_STATE_HOME/wiku/logs}/<prefix>/<시각>-<pid>.log, 최근 WIKU_LOG_KEEP(기본 10)개만 둔다.
-#   멈춤·크래시가 어디서 날지 모를 때 뒤늦게 볼 수 있게: Wine 메시지에 시각(+timestamp)을 붙이고,
+#   멈춤·크래시가 어디서 날지 모를 때 뒤늦게 볼 수 있게: Wine 메시지에 시각과 프로세스(+timestamp,+pid)를 붙이고,
+#   예외가 난 곳(+seh)을 남긴다. 크래시를 스스로 처리하고 조용히 끝나는 프로그램은 이것뿐이다. 예외 하나에 약 40us·2KB 라
+#   예외를 쏟아내는 프로그램이면 WINEDEBUG=-seh 로 끈다 (여기서 붙인 것보다 부른 쪽의 WINEDEBUG 가 이긴다).
 #   DXVK 는 스왑체인 재생성 같은 info 로 로그가 불어나므로 따로 정하지 않았으면 warn 부터만.
 #   터미널에서 실행했으면 화면에도 그대로 보낸다. 이미 떠 있던 wineserver·explorer 등은 처음 띄운 실행의 파일에 계속 쓴다.
 if [ "${WIKU_LOG:-0}" = 1 ]; then
@@ -801,7 +833,7 @@ if [ "${WIKU_LOG:-0}" = 1 ]; then
     if mkdir -p "$logdir" 2>/dev/null; then
         ls -1t "$logdir"/*.log 2>/dev/null | tail -n +"${WIKU_LOG_KEEP:-10}" | xargs -r -d '\n' rm -f --
         logfile="$logdir/$(date +%Y%m%d-%H%M%S)-$$.log"
-        case ",${WINEDEBUG:-}," in *,+timestamp,*) ;; *) export WINEDEBUG="+timestamp${WINEDEBUG:+,$WINEDEBUG}" ;; esac
+        export WINEDEBUG="+timestamp,+pid,+seh${WINEDEBUG:+,$WINEDEBUG}"
         export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-warn}"
         { printf '# wiku %s:' "$NAME"; printf ' %q' "$@"; printf '\n# %s  wine=%s  prefix=%s\n# WINEDEBUG=%s DXVK_LOG_LEVEL=%s\n' \
             "$(date '+%F %T')" "$WINE" "$PREFIX" "$WINEDEBUG" "$DXVK_LOG_LEVEL"; } > "$logfile"
