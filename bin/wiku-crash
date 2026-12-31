@@ -25,8 +25,8 @@ KEEP="${WIKU_CRASH_KEEP:-10}"
 SETTLE="${WIKU_CRASH_SETTLE:-15}"     # 신호를 보고 나서 모으기까지 (덤프를 다 쓰고, 뒤따르는 파일이 생길 시간)
 LOG_MAX="${WIKU_LOG_MAX:-67108864}"   # 로그 하나의 최대 크기. 넘으면 앞을 버리고 1/4 만 남긴다
 
-# 로그에서 크래시로 보는 줄
-FATAL='^wine: Unhandled |err:seh:.*(Unhandled exception|kernel stack overflow|not in stack limits)|[Aa]ssertion .*failed|assertion failure exception|Failed to read events from the compositor'
+# 로그에서 크래시로 보는 줄. 없는 함수를 부른 것은 프로그램이 예외를 스스로 처리하고 조용히 끝나는 일이 많아 따로 넣는다
+FATAL='^wine: Unhandled |^wine: Call from .* to unimplemented function|err:seh:.*(Unhandled exception|kernel stack overflow|not in stack limits)|[Aa]ssertion .*failed|assertion failure exception|Failed to read events from the compositor'
 # 죽음으로 이어지는 예외 코드 (+seh 로그)
 CODES='c0000005|c000001d|c00000fd|c0000094|c0000374|c0000409'
 UNHANDLED='처리되지 않은 예외 (Wine 디버거)'
@@ -88,7 +88,7 @@ cmd_show() {
     fi
     if [ -f "$dir/wine.log" ]; then
         echo; echo "== Wine 로그의 치명적 메시지 (마지막 15개)"
-        grep -aE "$FATAL|code=($CODES)|to unimplemented function" "$dir/wine.log" | tail -n 15 | cut -c1-240 | clean
+        grep -aE "$FATAL|code=($CODES)" "$dir/wine.log" | tail -n 15 | cut -c1-240 | clean
     fi
     [ "$found" = 1 ] || { echo; echo "백트레이스와 덤프가 없음. $dir/wine.log 의 끝부분을 볼 것"; }
     return 0
@@ -130,9 +130,9 @@ bundle() {
         f=$([ -n "$log" ] && grep -aoE "code=($CODES) .*addr=[0-9A-Fa-f]+" "$log" | tail -n 1 | clean)
         [ -n "$f" ] && why+=" / $f" ;;
     esac
-    sig=$(sed 's/ (thread [0-9a-f]*)//; s/^[0-9.]*:*\([0-9a-f]*:\)*//' <<<"$why")
+    sig=$(sed 's/ (thread [0-9a-f]*)//; s/^wine: Call from [0-9A-Fa-fx]* /wine: Call /; s/^[0-9.]*:*\([0-9a-f]*:\)*//' <<<"$why")
     # 죽은 곳을 모르면 같은 원인인지도 모른다
-    case "$why" in *addr*) ;; *) sig="" ;; esac
+    case "$why" in *addr* | *"unimplemented function"*) ;; *) sig="" ;; esac
     dir="$OUT/$(date +%Y%m%d-%H%M%S)"
     while [ -e "$dir" ]; do sleep 1; dir="$OUT/$(date +%Y%m%d-%H%M%S)"; done
     mkdir -p "$dir/files" || return 1

@@ -113,6 +113,7 @@ wiku set game --sandbox on --wayland on --net off --share ~/Games/installers:ro
 | 처리기가 없는 프로그램의 예외 | Wine 디버거의 백트레이스. 레지스트리 `AeDebug`로 출력을 파일에 받는다 (기본값은 GUI 프로그램이면 버려진다) |
 | 스스로 처리하는 프로그램 (Sentry, Crashpad, Breakpad …) | `*.dmp`, `*.mdmp`, 이름에 `crash`가 든 파일. 곧 지우는 일이 많아 생기는 순간 하드링크로 잡는다 |
 | Wine의 `.so`나 wineserver가 죽음 | 리눅스 코어덤프의 스택 (systemd-coredump가 있을 때) |
+| Wine에 없는 함수를 부름 | 어느 DLL의 어떤 함수인지 (Wine 로그). 프로그램이 예외를 처리하고 조용히 끝나도 잡는다 |
 | 스스로 처리하고 덤프도 안 남김 | 자동으로 모으지 못한다. Wine 로그에 예외가 난 곳(`+seh`)은 있으므로 `wiku-crash save <prefix>` |
 
 - 덤프에는 프로그램이 쓰던 메모리(대화 내용, 토큰 등)가 들어 있을 수 있다. 이 컴퓨터에만 남고, 남에게 줄 때는 조심할 것.
